@@ -1,0 +1,6 @@
+# inglenook: load our key map for the TV remote (HDMI-CEC), after
+# 70-infrared.rules has loaded the stock one, whose OK and Back keys Firefox
+# doesn't know. inglenook-update also registers our map in /etc/rc_maps.cfg;
+# boxes installed before 0.9.1 still have the stock line there, and get the
+# right keys from this rule.
+ACTION=="add", SUBSYSTEM=="input", KERNEL=="event*", SUBSYSTEMS=="rc", ATTRS{protocols}=="*cec*", ENV{.rc_sysdev}="$id", RUN+="/usr/bin/ir-keytable -c -w /etc/rc_keymaps/inglenook-cec.toml -s $env{.rc_sysdev}"

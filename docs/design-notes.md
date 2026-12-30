@@ -565,6 +565,8 @@ setting needed restart + flush.
   remote's arrows worked but OK and Back didn't: `ir-keytable`'s package has
   its own `rc-cec` line in `/etc/rc_maps.cfg`, and where two lines match, the
   first wins. The updater had added ours at the end; now ours replaces it.
+  An update is installed by the box's *old* updater, so the fix is also a udev
+  rule in `rootfs/` (works after a restart).
 - **Tested** with a simulated box (fake `nmcli`, `systemctl` and
   `raspi-config`): the picker with arrow keys, refused requests, the updater's
   image mode. **Not yet tested:** a Pi 5.
