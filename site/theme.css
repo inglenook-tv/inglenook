@@ -35,11 +35,9 @@ body {
 
 header { display: flex; justify-content: space-between; align-items: flex-end; padding: 60px 104px 0; }
 .brand { display: flex; align-items: center; gap: 22px; }
-/* The lamp-lit arch is the second "n" of the wordmark: the original arch (its
-   own bold proportions) scaled to the font's x-height (1ex), standing on
-   the baseline, its doorway cut out so the background shows through. */
-.wordmark { font-family: var(--wordmark); font-weight: 700; font-size: 72px; line-height: 1; letter-spacing: -1px; white-space: nowrap; }
-.wordmark svg { height: 1.02ex; width: auto; vertical-align: baseline; margin: 0 .035em 0 .045em; }
+/* The logo (lamp-lit arch + "inglenook" as outlines) is logo.svg, made by
+   tools/make-logo.py. */
+.wordmark { display: block; height: 66px; width: auto; }
 .page-title { font-family: var(--wordmark); font-size: 44px; color: var(--dim); margin-left: 10px; padding-left: 28px;
   border-left: 2px solid var(--line); line-height: 1; }
 
