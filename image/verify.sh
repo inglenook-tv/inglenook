@@ -24,6 +24,8 @@ for p in firefox sway swaymsg cec-ctl ir-keytable nmcli raspi-config wireplumber
   check "$p is installed" command -v "$p"
 done
 
+check "the TV remote uses inglenook's key map" sh -c \
+  '[ "$(awk "!/^[[:space:]]*#/ && \$2 == \"rc-cec\" { print \$3; exit }" /etc/rc_maps.cfg)" = /etc/rc_keymaps/inglenook-cec.toml ]'
 check "SSH is off" not enabled ssh.service
 check "SSH doesn't start on demand" not enabled ssh.socket
 check "no SSH host keys" none '/etc/ssh/ssh_host_*_key*'
@@ -35,6 +37,9 @@ check "the stock user is gone" not id pi
 check "the first-start wizard is off" not enabled userconfig.service
 check "mDNS is off" not enabled avahi-daemon.service
 
+for f in kernel8.img initramfs8 kernel_2712.img initramfs_2712; do     # Pi 4, Pi 5
+  check "start-up file $f" test -s "/boot/firmware/$f"
+done
 check "no saved networks" none '/etc/NetworkManager/system-connections/*'
 check "Wi-Fi waits for a country" grep -q WirelessEnabled=false /var/lib/NetworkManager/NetworkManager.state
 check "no country is preset" not grep -q ieee80211_regdom /boot/firmware/cmdline.txt

@@ -561,9 +561,13 @@ setting needed restart + flush.
   then country; only countries in the kernel's `regulatory.db`).
   The agent writes the choice; `inglenook-wifi-country.service` checks it and
   calls `raspi-config`. Kept in `/boot/firmware/cmdline.txt`.
+- **First start on a Pi 4** (2026-12-30): boots, joins Wi-Fi, sites work. The TV
+  remote's arrows worked but OK and Back didn't: `ir-keytable`'s package has
+  its own `rc-cec` line in `/etc/rc_maps.cfg`, and where two lines match, the
+  first wins. The updater had added ours at the end; now ours replaces it.
 - **Tested** with a simulated box (fake `nmcli`, `systemctl` and
   `raspi-config`): the picker with arrow keys, refused requests, the updater's
-  image mode. **Not yet tested:** the image build itself, and any of this on a Pi.
+  image mode. **Not yet tested:** a Pi 5.
 
 ## History: the first design (WPE/cog, dropped)
 
