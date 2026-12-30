@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>inglenook · Settings</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="settings.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="wordmark" role="img" aria-label="inglenook">ingle<svg viewBox="8 6 48 54" aria-hidden="true"><defs><linearGradient id="inglenook-g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffd98a"/><stop offset="1" stop-color="#ee8a3a"/></linearGradient></defs><path fill-rule="evenodd" d="M8 60V30a24 24 0 0 1 48 0v30zM21 60V33a11 11 0 0 1 22 0v27z" fill="url(#inglenook-g)"/><circle cx="32" cy="45" r="4.5" fill="#f6b94c"/></svg>ook</div>
+    <div class="page-title" id="title">Settings</div>
+  </div>
+</header>
+
+<main>
+  <nav id="menu">
+    <div class="item" data-nav data-section="wifi">Internet</div>
+    <div class="item" data-nav data-section="remote">TV remote</div>
+    <div class="item" data-nav data-section="sound">Sound</div>
+    <div class="item" data-nav data-section="updates">Updates</div>
+    <div class="item" data-nav data-section="about">About</div>
+    <div class="item" data-nav data-section="power">Restart &amp; power</div>
+  </nav>
+  <section id="panel"></section>
+</main>
+
+<div id="toast"></div>
+<div id="hint"><span><kbd>◀ ▶ ▲ ▼</kbd> Move</span><span><kbd>OK</kbd> Choose</span><span><kbd>Back</kbd> Home</span></div>
+
+<!-- On-screen keyboard (Wi-Fi password) -->
+<div id="osk" hidden>
+  <div class="osk-box">
+    <div class="osk-title" id="osk-title"></div>
+    <div class="osk-field"><span id="osk-text"></span><span class="caret"></span></div>
+    <div id="osk-keys"></div>
+  </div>
+</div>
+
+<script src="settings.js"></script>
+</body>
+</html>

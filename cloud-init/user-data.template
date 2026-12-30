@@ -1,0 +1,23 @@
+#cloud-config
+# inglenook first-boot config (Raspberry Pi OS Trixie, cloud-init).
+# The flash script fills in the hostname and SSH key placeholders (key on
+# test/support boxes only; production boxes get no key and SSH stays off).
+hostname: @HOSTNAME@
+# Boxes stay in UTC (there is no time zone setting).
+timezone: Etc/UTC
+manage_etc_hosts: true
+
+users:
+  - name: tv
+    gecos: inglenook
+    groups: users,adm,audio,video,render,input,netdev,plugdev,sudo
+    shell: /bin/bash
+    lock_passwd: true
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    ssh_authorized_keys:
+      - @SSH_KEY@
+
+ssh_pwauth: false
+
+runcmd:
+  - [systemctl, enable, --now, ssh]

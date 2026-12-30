@@ -1,0 +1,28 @@
+[Unit]
+Description=inglenook local agent (home screen, fresh-session reset; 127.0.0.1 only)
+Before=inglenook-kiosk.service
+
+[Service]
+User=tv
+Group=tv
+StateDirectory=inglenook/settings
+# /opt/inglenook/current points at the active version (/opt/inglenook/versions/<v>).
+ExecStart=/usr/bin/python3 /opt/inglenook/current/agent/inglenook-agent.py --root /opt/inglenook/current/site --port 8080
+Restart=always
+RestartSec=1
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+# read-only, not yes: /run/user holds sway's control socket (show-pointer)
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

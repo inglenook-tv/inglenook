@@ -1,0 +1,12 @@
+[Unit]
+Description=inglenook: announce the box to the TV over HDMI-CEC
+After=systemd-udevd.service
+Before=inglenook-kiosk.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/bin/inglenook-cec
+
+[Install]
+WantedBy=multi-user.target

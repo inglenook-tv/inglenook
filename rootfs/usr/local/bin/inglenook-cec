@@ -1,0 +1,24 @@
+#!/bin/sh
+# inglenook-cec: announce the box to the TV over HDMI-CEC so the TV remote
+# works: register as playback device "inglenook" on the connected HDMI port,
+# wake the TV and make this box the active source (many TVs only forward
+# remote presses to the active source).
+set -eu
+dev=""
+for n in 0 1; do
+  st=$(cat /sys/class/drm/card*-HDMI-A-$((n + 1))/status 2>/dev/null | head -1 || true)
+  [ "$st" = connected ] && { dev=/dev/cec$n; break; }
+done
+[ -n "$dev" ] || { echo "inglenook-cec: no HDMI port connected"; exit 0; }
+
+cec-ctl -d "$dev" --playback --osd-name "inglenook" --vendor-id 0x000c03 >/dev/null
+# Wait for a physical address (TV must answer); up to ~10 s.
+pa=""
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  pa=$(cec-ctl -d "$dev" | awk '/Physical Address/{print $4; exit}')
+  [ -n "$pa" ] && [ "$pa" != "f.f.f.f" ] && break
+  sleep 1
+done
+cec-ctl -d "$dev" --to 0 --image-view-on >/dev/null 2>&1 || true
+[ -n "$pa" ] && cec-ctl -d "$dev" --active-source phys-addr="$pa" >/dev/null 2>&1 || true
+echo "inglenook-cec: $dev playback device, physical address ${pa:-unknown}, active source announced"

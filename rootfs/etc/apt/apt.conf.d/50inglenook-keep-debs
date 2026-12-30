@@ -1,0 +1,5 @@
+// inglenook: keep downloaded packages so Settings > Updates can undo the last
+// system update (it reinstalls the previous versions from this cache).
+APT::Keep-Downloaded-Packages "true";
+Binary::apt::APT::Keep-Downloaded-Packages "true";
+APT::Periodic::AutocleanInterval "0";

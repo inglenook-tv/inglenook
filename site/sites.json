@@ -1,0 +1,32 @@
+{
+  "_comment": "Cards on the inglenook home screen, in order. Rows: cards without \"row\" form the top row (the main sites); cards with \"row\": \"<title>\" form further rows in the order they first appear, with that title above them (more than 4 cards wrap onto extra lines). Each site: name, url (the page the card opens), colour (card background), logo (file in icons/) and rules. Rules (all optional): hide: [css selectors to hide], css: \"extra CSS\", focus: \"selector where the yellow ring starts\", autoClick: [{selector?, text?, within?, always?}] (click once at the start of a visit), zoom: 1.5, hosts: [other hostnames that belong to this site], allowBackgroundVideo: true (let muted videos autoplay; normally the box stops them), siteRemote: true or \"css selector\" (the site has its own TV-remote navigation and gets arrows/OK/Back/media keys first; with a selector only while it matches). Run tools/fetch-icons.py to fetch a site's icon; \"fetchIcon\": false keeps the tool from contacting a site.",
+  "sites": [
+    {
+      "name": "Vivarium",
+      "url": "https://vivarium.st/?tv=1",
+      "color": "#1f2a24",
+      "logo": "icons/vivarium.png",
+      "fetchIcon": false,
+      "_logo": "vivarium.st/logo.png (the plain leaf; the site swaps in seasonal ones like season/xmas/logo-12.png). Taken from the box browser cache 2026-12-29: the site sits behind an Anubis bot check, so fetch-icons.py can't get it.",
+      "_url": "?tv=1 switches on the site's own TV mode (html[data-tv=\"1\"]): its own remote navigation, big text, no seasonal lights/snow, data-perf=1. The site normally turns it on only for TV browsers by user agent (Fire TV, Tizen, webOS, Android TV); the setting lives in its localStorage, which the box wipes after every visit, so the card URL sets it each time.",
+      "rules": {
+        "siteRemote": "html[data-tv=\"1\"]",
+        "focus": "html[data-tv=\"1\"] button[class*=\"__playBtn\"]",
+        "css": "[class*=\"__sky\"] canvas, canvas[class*=\"__drift\"] { display: none !important; }\n[class*=\"__layer\"] { filter: none !important; }\nimg[class*=\"__bulb\"] { display: none !important; }\nhtml[data-tv=\"1\"] [class*=\"__actBtn\"], html[data-tv=\"1\"] [class*=\"__listBtn\"], html[data-tv=\"1\"] [class*=\"__epCheck\"] { display: none !important; }"
+      },
+      "_rules": "siteRemote: in TV mode the site moves focus itself, so the box hands it the keys (and takes over if TV mode is ever off). focus: the site focuses nothing at first, so the first press went somewhere odd (Left jumped to the far right); start on the hero's Play. css: the \"...\" and \"+\" (watchlist) buttons on a focused tile and the \"Mark as watched\" ticks on episodes are hidden in TV mode: the site's navigation stopped on them between tiles near the screen edge (and moved from tick to tick instead of episode to episode), and a watchlist or watched marks don't survive the box's wipe after each visit anyway (the details page still has Watchlist). The rest only matters outside TV mode: falling snow (canvases in the sky/drift elements), the full-screen blur(64px) layer and ~40 animated Christmas-light bulbs with drop shadows cost most of the frame rate on the Pi (measured 2026-12-29); the class names are CSS-module hashes plus a readable name, so match on the readable part."
+    },
+    {
+      "name": "Sinya",
+      "url": "https://sinya.st/",
+      "color": "#222222",
+      "logo": "icons/sinya.svg",
+      "rules": {
+        "focus": "a.play"
+      },
+      "_rules": "Start on the hero's Play (every carousel slide has one; the rule takes the first on screen). Otherwise the first Down landed on the site's logo and the next skipped Play. The site is light (51 fps idle on the Pi, 25-120 ms a key press with the box's navigation), so nothing else is needed.",
+      "fetchIcon": false,
+      "_logo": "sinya.st/mark.svg (the white S), fixed to white (the original turns black in a light colour scheme). The site sits behind an Anubis bot check, so it was fetched through the box browser after a normal visit (2026-12-30), not by fetch-icons.py."
+    }
+  ]
+}

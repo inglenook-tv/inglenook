@@ -1,0 +1,59 @@
+/* inglenook: shared look for the box's own pages (cards, settings).
+   Drawn for a 1920x1080 TV seen from the sofa. Performance rule for the
+   Pi 4: no animations on anything that moves with the remote. Measured:
+   Firefox redraws the whole 1080p screen for every animation frame, which
+   takes the Pi 30-80 ms (a 60 Hz frame is 16.7), so even a transform-only
+   transition stutters. Focus changes are instant. */
+:root {
+  --bg: #17120e;
+  --bg-2: #211a14;
+  --surface: rgba(255, 236, 214, .06);
+  --surface-2: rgba(255, 236, 214, .11);
+  --line: rgba(255, 236, 214, .12);
+  --text: #fbf3ea;
+  --dim: rgba(251, 243, 234, .58);
+  --faint: rgba(251, 243, 234, .34);
+  --amber: #f6b94c;
+  --amber-ink: #2a1c08;
+  --ok: #8fd694;
+  --warn: #f6c76b;
+  --bad: #ff8f7a;
+  --danger: #a8402f;
+  --radius: 26px;
+  --wordmark: "URW Gothic", "Century Gothic", "Avant Garde", "DejaVu Sans", sans-serif;
+  --body: "Nimbus Sans", "Helvetica Neue", "DejaVu Sans", sans-serif;
+}
+
+html, body { margin: 0; height: 100%; overflow: hidden; color: var(--text); font-family: var(--body); }
+/* Static lamp glow, painted once. */
+body {
+  background:
+    radial-gradient(1200px 700px at 12% -10%, rgba(246, 185, 76, .16), transparent 70%),
+    radial-gradient(900px 600px at 100% 110%, rgba(196, 110, 60, .10), transparent 70%),
+    var(--bg);
+}
+
+header { display: flex; justify-content: space-between; align-items: flex-end; padding: 60px 104px 0; }
+.brand { display: flex; align-items: center; gap: 22px; }
+/* The lamp-lit arch is the second "n" of the wordmark: the original arch (its
+   own bold proportions) scaled to the font's x-height (1ex), standing on
+   the baseline, its doorway cut out so the background shows through. */
+.wordmark { font-family: var(--wordmark); font-weight: 700; font-size: 72px; line-height: 1; letter-spacing: -1px; white-space: nowrap; }
+.wordmark svg { height: 1.02ex; width: auto; vertical-align: baseline; margin: 0 .035em 0 .045em; }
+.page-title { font-family: var(--wordmark); font-size: 44px; color: var(--dim); margin-left: 10px; padding-left: 28px;
+  border-left: 2px solid var(--line); line-height: 1; }
+
+/* Remote hints: small key caps along the bottom, the only place the keys
+   are explained (the header chip "[Back] Settings/Home" was dropped,
+   2026-12-30). */
+#hint { position: absolute; left: 104px; bottom: 52px; display: flex; gap: 40px; font-size: 24px; color: var(--dim); }
+#hint span { display: inline-flex; align-items: center; gap: 12px; }
+kbd { font-family: var(--body); font-size: 20px; font-weight: 700; color: var(--text); background: var(--surface-2);
+  border: 1px solid var(--line); border-radius: 10px; padding: 5px 12px; min-width: 22px; text-align: center; }
+
+#msg { position: absolute; right: 104px; bottom: 52px; font-size: 24px; color: var(--warn); }
+
+#toast { position: fixed; left: 50%; bottom: 120px; transform: translate(-50%, 12px); font-size: 28px;
+  background: #2b2219; border: 1px solid var(--line); padding: 18px 34px; border-radius: 18px; opacity: 0;
+  transition: opacity .2s, transform .2s; }
+#toast.show { opacity: 1; transform: translate(-50%, 0); }

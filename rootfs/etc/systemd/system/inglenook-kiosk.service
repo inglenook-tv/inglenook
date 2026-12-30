@@ -1,0 +1,66 @@
+[Unit]
+Description=inglenook kiosk (Firefox in sway, full screen on tty1)
+After=inglenook-cec.service inglenook-agent.service systemd-user-sessions.service
+Wants=inglenook-cec.service inglenook-agent.service
+Conflicts=getty@tty1.service
+After=getty@tty1.service
+
+[Service]
+User=tv
+Group=tv
+SupplementaryGroups=video render input audio
+# A real login session on tty1, so sway (Wayland) gets the display and input
+# through logind.
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+StandardInput=tty-fail
+StandardOutput=journal
+StandardError=journal
+UtmpIdentifier=tty1
+UtmpMode=user
+RuntimeDirectory=inglenook
+# Fresh session on every start: Firefox runs from /run/inglenook/profile,
+# replaced before each start by a copy of the clean template
+# (/var/lib/inglenook/profile-template, built by inglenook-build-profile:
+# uBlock Origin installed and its lists prepared, never browsed). Nothing
+# from one visit reaches the next. The agent restarts the kiosk when the home
+# screen is reached with Back.
+Environment=MOZ_ENABLE_WAYLAND=1
+# Draw on the GPU. On the Pi 4 the display device (card1, vc4) can't render;
+# the 3D GPU (V3D) is a separate render node. Left alone, sway tells apps to
+# use card1, Mesa finds no GPU behind it and Firefox draws everything on the
+# CPU with llvmpipe (measured: 3x the CPU per card move, the Pi throttles).
+# With this, Firefox gets "V3D 4.2" (check: gfxtest glx -w as user tv).
+Environment=WLR_RENDER_DRM_DEVICE=/dev/dri/renderD128
+# ...and never hand Firefox's frames straight to the display ("direct
+# scan-out"). Firefox's GPU buffers use a tiled V3D layout the display
+# (vc4) can't show; sway retried and failed every few frames (sway -d:
+# "Failed to import buffer for scan-out", "Direct scan-out enabled/
+# disabled"), and the TV kept showing older frames: the focus ring looked
+# one step behind, plus tearing. Composited, every frame reaches the TV.
+Environment=WLR_SCENE_DISABLE_DIRECT_SCANOUT=1
+# Firefox runs in the login session (PAMName), outside this unit's cgroup,
+# so on a restart the old one can still be shutting down and writing into
+# the profile while it's being replaced ("cp: ... File exists", start
+# failed, rescued by Restart=; seen on every restart 2026-12-29). Stop any
+# leftover Firefox of user tv first and wait up to 5 s for it to go.
+ExecStartPre=/bin/sh -c 'pkill -f ^/usr/lib/firefox/firefox; for i in $(seq 50); do pgrep -f ^/usr/lib/firefox/firefox >/dev/null || exit 0; sleep 0.1; done; pkill -9 -f ^/usr/lib/firefox/firefox; sleep 0.5'
+ExecStartPre=/bin/rm -rf /run/inglenook/profile
+ExecStartPre=/bin/cp -a /var/lib/inglenook/profile-template /run/inglenook/profile
+ExecStart=/usr/bin/sway -c /etc/inglenook/sway.conf
+Restart=always
+RestartSec=1
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

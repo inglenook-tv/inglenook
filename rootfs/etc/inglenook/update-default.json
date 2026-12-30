@@ -1,0 +1,5 @@
+{
+  "_comment": "Default inglenook update source for boxes made from this repository. source: folder URL holding latest.json (made by tools/make-release.py); publisherKey: the PEM public key that signs it. Empty until the public home of the releases is decided; Settings > Updates can set any source (forks too).",
+  "source": "",
+  "publisherKey": ""
+}

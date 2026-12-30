@@ -1,0 +1,783 @@
+#!/usr/bin/env python3
+"""inglenook-update: updates for the inglenook box, run as root (systemd units only).
+
+Two kinds of updates, both chosen by the viewer in Settings > Updates,
+never forced:
+
+inglenook (this software: site, agent, extension, box config)
+  - The update source is a folder on any static web host (the "upstream"),
+    holding latest.json, latest.json.sig and inglenook-<version>.tar.gz, made by
+    tools/make-release.py. latest.json is signed (Ed25519) by the
+    publisher; the box only accepts it with the publisher key it trusts
+    (/etc/inglenook/update.json). Anyone can fork inglenook and publish their own
+    releases: the viewer sets the source URL in Settings and confirms the
+    publisher key fingerprint shown there (trust on first use).
+  - Versions are installed side by side in /opt/inglenook/versions/<version>,
+    /opt/inglenook/current points at the active one. Switching applies that
+    version's rootfs files, extension and profile, restarts the services
+    and waits for the home screen to report it loaded; if it doesn't, the
+    box goes back to the previous version by itself. The last versions
+    stay installed for rollback.
+
+system (Raspberry Pi OS packages, Firefox)
+  - apt: check (count, security count), install everything (full-upgrade),
+    undo the last system update from the kept .deb files, and switch
+    automatic security updates (unattended-upgrades) on or off.
+
+Commands:
+  inglenook-update check [--auto]     check both (daily timer; --auto installs a
+                                 new inglenook version if the viewer allowed it)
+  inglenook-update run-request        do what the agent asked for in the request
+                                 file (inglenook-update-run.service)
+  inglenook-update install-local DIR|TARBALL
+                                 install an unsigned local build (developers:
+                                 tools/deploy-box.sh)
+  inglenook-update status             print the state file
+"""
+import fcntl
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+
+OPT = "/opt/inglenook"
+VERSIONS = os.path.join(OPT, "versions")
+CURRENT = os.path.join(OPT, "current")
+CONF = "/etc/inglenook/update.json"
+CONF_DEFAULT = "/etc/inglenook/update-default.json"
+STATE_DIR = "/var/lib/inglenook/update"
+STATE = os.path.join(STATE_DIR, "state.json")
+DOWNLOADS = os.path.join(STATE_DIR, "downloads")
+REQUEST = "/var/lib/inglenook/settings/update-request.json"   # written by the agent (user tv)
+READY = "/var/lib/inglenook/settings/home-ready"              # touched by the home screen
+EXT_DIR = "/usr/share/mozilla/extensions/{ec8030f7-c20a-464f-9b0e-13a3a9e97384}"
+XPI = "remote@inglenook.tv.xpi"
+KEEP = 3                    # installed versions kept for rollback
+HEALTH_TIMEOUT = 180        # seconds for the home screen to report "loaded"
+VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,40}$")
+FPR_RE = re.compile(r"^[0-9A-F]{4}( [0-9A-F]{4}){7}$")
+MAX_JSON = 64 * 1024
+MAX_BUNDLE = 300 * 1024 * 1024
+
+
+# ---- small helpers ------------------------------------------------------------
+
+def log(msg):
+    print(msg, flush=True)
+    st = load_state()
+    job = st.get("job") or {}
+    lines = (job.get("log") or [])[-30:] + [msg]
+    job["log"] = lines
+    job["message"] = msg
+    st["job"] = job
+    save_state(st)
+
+
+def load_json(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path, data, mode=0o644):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=2)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def load_state():
+    return load_json(STATE, {})
+
+
+def save_state(st):
+    write_json(STATE, st)
+
+
+def load_conf():
+    conf = load_json(CONF, None)
+    if conf is None:
+        conf = load_json(CONF_DEFAULT, {})
+    conf.setdefault("source", "")
+    conf.setdefault("publisherKey", "")
+    conf.setdefault("autoInstall", False)
+    return conf
+
+
+def save_conf(conf):
+    write_json(CONF, conf)
+
+
+def run(args, timeout=600, env=None, stream=False):
+    if not stream:
+        p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, env=env)
+        return p.returncode, p.stdout, p.stderr
+    p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    out = []
+    last = 0.0
+    for line in p.stdout:
+        line = line.rstrip()
+        out.append(line)
+        if line and time.time() - last > 1.0:      # progress for Settings, at most once a second
+            log(line[:160])
+            last = time.time()
+    return p.wait(timeout=timeout), "\n".join(out), ""
+
+
+def version_key(v):
+    """Sort key: 1.10.0 > 1.9.2 > 1.9.2-dev+abc (pre-releases sort first)."""
+    main, _, rest = v.partition("-")
+    main = main.split("+")[0]
+    nums = [int(x) if x.isdigit() else 0 for x in main.split(".")]
+    return (nums + [0] * (4 - len(nums)), 0 if rest else 1, rest)
+
+
+def current_version():
+    try:
+        return os.path.basename(os.readlink(CURRENT))
+    except OSError:
+        try:
+            with open(os.path.join(OPT, "VERSION")) as f:   # layout before versions/
+                return f.read().strip()
+        except OSError:
+            return ""
+
+
+def installed_versions():
+    try:
+        vs = [v for v in os.listdir(VERSIONS) if VERSION_RE.match(v) and os.path.isdir(os.path.join(VERSIONS, v))]
+    except OSError:
+        vs = []
+    return sorted(vs, key=version_key, reverse=True)
+
+
+def check_url(url):
+    u = urllib.parse.urlsplit(url)
+    local = u.hostname in ("127.0.0.1", "localhost", "::1")
+    if u.scheme != "https" and not (u.scheme == "http" and local):
+        raise ValueError("The update source must be an https:// address.")
+    if not u.hostname:
+        raise ValueError("That isn't a web address.")
+    return url.rstrip("/") + "/"
+
+
+def fetch(url, limit, dest=None):
+    req = urllib.request.Request(url, headers={"User-Agent": "inglenook-update"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        if dest is None:
+            data = r.read(limit + 1)
+            if len(data) > limit:
+                raise ValueError("Download too large: " + url)
+            return data
+        h, n = hashlib.sha256(), 0
+        with open(dest, "wb") as f:
+            while True:
+                chunk = r.read(1 << 16)
+                if not chunk:
+                    break
+                n += len(chunk)
+                if n > limit:
+                    raise ValueError("Download too large: " + url)
+                h.update(chunk)
+                f.write(chunk)
+        return h.hexdigest(), n
+
+
+# ---- publisher keys (Ed25519 through openssl) ---------------------------------
+
+def fingerprint(pem):
+    with tempfile.NamedTemporaryFile("w", suffix=".pem") as k:
+        k.write(pem)
+        k.flush()
+        p = subprocess.run(["openssl", "pkey", "-pubin", "-in", k.name, "-outform", "DER"],
+                           capture_output=True, timeout=30)
+    if p.returncode != 0:
+        raise ValueError("The publisher key isn't a valid public key.")
+    h = hashlib.sha256(p.stdout).hexdigest().upper()[:32]
+    return " ".join(h[i:i + 4] for i in range(0, 32, 4))
+
+
+def verify(pem, data, sig):
+    with tempfile.TemporaryDirectory() as d:
+        for name, content in (("k.pem", pem.encode()), ("m", data), ("s", sig)):
+            with open(os.path.join(d, name), "wb") as f:
+                f.write(content)
+        p = subprocess.run(["openssl", "pkeyutl", "-verify", "-pubin", "-inkey", os.path.join(d, "k.pem"),
+                            "-rawin", "-in", os.path.join(d, "m"), "-sigfile", os.path.join(d, "s")],
+                           capture_output=True, timeout=30)
+    return p.returncode == 0
+
+
+def fetch_latest(source, pem):
+    """latest.json from the source, verified with the publisher key."""
+    data = fetch(source + "latest.json", MAX_JSON)
+    sig = fetch(source + "latest.json.sig", 4096)
+    if not verify(pem, data, sig):
+        raise ValueError("The update information isn't signed by the trusted publisher.")
+    meta = json.loads(data)
+    if not VERSION_RE.match(str(meta.get("version", ""))) or not re.match(r"^[0-9a-f]{64}$", str(meta.get("sha256", ""))):
+        raise ValueError("The update information is incomplete.")
+    if "/" in str(meta.get("bundle", "")) or not str(meta.get("bundle", "")).endswith(".tar.gz"):
+        raise ValueError("The update information names an odd file.")
+    return meta
+
+
+# ---- inglenook: check, install, switch -------------------------------------------------
+
+def check_inglenook(st, conf):
+    inglenook = st.setdefault("inglenook", {})
+    inglenook["checkedAt"] = time.strftime("%Y-%m-%d %H:%M")
+    inglenook["error"] = ""
+    if not conf["source"] or not conf["publisherKey"]:
+        inglenook["latest"] = None
+        inglenook["available"] = False
+        inglenook["error"] = "No update source is set."
+        return st
+    try:
+        meta = fetch_latest(conf["source"], conf["publisherKey"])
+        inglenook["latest"] = {k: meta.get(k) for k in ("version", "date", "notes", "size")}
+        cur = current_version()
+        inglenook["available"] = version_key(meta["version"]) > version_key(cur) if cur else True
+        # A version that didn't start here is shown, but never auto-installed.
+        inglenook["latestFailed"] = meta["version"] in inglenook.get("failed", [])
+    except Exception as e:
+        inglenook["error"] = f"Couldn't check for updates: {e}"[:200]
+    return st
+
+
+def safe_extract(tarball, dest):
+    with tarfile.open(tarball) as t:
+        t.extractall(dest, filter="data")
+
+
+def install_bundle_dir(src, version):
+    """Copy an unpacked bundle (folder with site/, agent/, ...) to versions/."""
+    target = os.path.join(VERSIONS, version)
+    tmp = target + ".new"
+    shutil.rmtree(tmp, ignore_errors=True)
+    shutil.copytree(src, tmp, symlinks=False)
+    for root, dirs, files in os.walk(tmp):
+        os.chmod(root, 0o755)
+        for f in files:
+            p = os.path.join(root, f)
+            os.chmod(p, 0o755 if "/rootfs/usr/local/bin/" in p else 0o644)
+    shutil.rmtree(target, ignore_errors=True)
+    os.replace(tmp, target)
+    return target
+
+
+def unpack(tarball, expect_version=None):
+    with tempfile.TemporaryDirectory(dir=STATE_DIR) as d:
+        safe_extract(tarball, d)
+        tops = os.listdir(d)
+        if len(tops) != 1:
+            raise ValueError("The update bundle has an unexpected layout.")
+        top = os.path.join(d, tops[0])
+        with open(os.path.join(top, "VERSION")) as f:
+            version = f.read().strip()
+        if not VERSION_RE.match(version) or (expect_version and version != expect_version):
+            raise ValueError("The update bundle's version doesn't match.")
+        for need in ("site", "agent", "rootfs", XPI):
+            if not os.path.exists(os.path.join(top, need)):
+                raise ValueError(f"The update bundle has no {need}.")
+        install_bundle_dir(top, version)
+        return version
+
+
+def install_inglenook(version):
+    conf = load_conf()
+    if not conf["source"] or not conf["publisherKey"]:
+        raise ValueError("No update source is set.")
+    meta = fetch_latest(conf["source"], conf["publisherKey"])
+    if meta["version"] != version:
+        raise ValueError(f"The source now offers {meta['version']}, not {version}. Check again.")
+    os.makedirs(DOWNLOADS, exist_ok=True)
+    dest = os.path.join(DOWNLOADS, meta["bundle"])
+    log(f"Downloading inglenook {version}…")
+    digest, size = fetch(conf["source"] + meta["bundle"], MAX_BUNDLE, dest)
+    if digest != meta["sha256"]:
+        os.unlink(dest)
+        raise ValueError("The download is damaged (checksum mismatch).")
+    log("Unpacking…")
+    unpack(dest, version)
+    os.unlink(dest)
+    activate(version)
+
+
+def rootfs_files(version):
+    base = os.path.join(VERSIONS, version, "rootfs")
+    out = set()
+    for root, _, files in os.walk(base):
+        for f in files:
+            out.add(os.path.relpath(os.path.join(root, f), base))
+    return out
+
+
+def same(a, b):
+    try:
+        with open(a, "rb") as fa, open(b, "rb") as fb:
+            return fa.read() == fb.read()
+    except OSError:
+        return False
+
+
+def apply_rootfs(version, previous):
+    """Install the version's rootfs/ into /, remove files only the previous
+    version had. Returns the set of changed paths."""
+    base = os.path.join(VERSIONS, version, "rootfs")
+    new = rootfs_files(version)
+    changed = set()
+    for rel in sorted(new):
+        src, dst = os.path.join(base, rel), "/" + rel
+        if same(src, dst):
+            continue
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = dst + ".inglenook-new"
+        shutil.copyfile(src, tmp)
+        os.chmod(tmp, 0o755 if rel.startswith("usr/local/bin/") else 0o644)
+        os.replace(tmp, dst)
+        changed.add(rel)
+    if previous and previous != version and os.path.isdir(os.path.join(VERSIONS, previous, "rootfs")):
+        for rel in rootfs_files(previous) - new:
+            try:
+                os.unlink("/" + rel)
+                changed.add(rel)
+            except OSError:
+                pass
+    if os.path.isdir("/etc/polkit-1/rules.d"):
+        shutil.chown("/etc/polkit-1/rules.d", group="polkitd") if _group_exists("polkitd") else None
+    with open("/etc/rc_maps.cfg", "a+") as f:
+        f.seek(0)
+        if "inglenook-cec.toml" not in f.read():
+            f.write("*\trc-cec                   /etc/rc_keymaps/inglenook-cec.toml\n")
+    return changed
+
+
+def _group_exists(name):
+    try:
+        import grp
+        grp.getgrnam(name)
+        return True
+    except KeyError:
+        return False
+
+
+def wait_ready(since):
+    end = time.time() + HEALTH_TIMEOUT
+    while time.time() < end:
+        try:
+            if os.lstat(READY).st_mtime > since:
+                return True
+        except OSError:
+            pass
+        time.sleep(2)
+    return False
+
+
+def activate(version, health=True):
+    """Make version the running one (also used for rollback)."""
+    if not os.path.isdir(os.path.join(VERSIONS, version)):
+        raise ValueError(f"inglenook {version} isn't installed on this box.")
+    previous = current_version()
+    previous_before = load_state().get("inglenook", {}).get("previous", "")
+    log(f"Switching to inglenook {version}…")
+    changed = apply_rootfs(version, previous if os.path.isdir(os.path.join(VERSIONS, previous or "-")) else None)
+    xpi_src = os.path.join(VERSIONS, version, XPI)
+    xpi_dst = os.path.join(EXT_DIR, XPI)
+    rebuild = any(c.startswith("etc/firefox/") for c in changed)
+    if not same(xpi_src, xpi_dst):
+        os.makedirs(EXT_DIR, exist_ok=True)
+        shutil.copyfile(xpi_src, xpi_dst + ".new")
+        os.chmod(xpi_dst + ".new", 0o644)
+        os.replace(xpi_dst + ".new", xpi_dst)
+        rebuild = True
+    tmp = CURRENT + ".new"
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    os.symlink(os.path.join("versions", version), tmp)
+    os.replace(tmp, CURRENT)
+    # The flat layout from before versions/ (site/, agent/, tools/, VERSION).
+    for old in ("site", "agent", "tools", "VERSION"):
+        p = os.path.join(OPT, old)
+        if os.path.lexists(p) and not os.path.islink(p):
+            shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.unlink(p)
+    run(["systemctl", "daemon-reload"])
+    run(["systemctl", "enable", "inglenook-cec.service", "inglenook-agent.service", "inglenook-kiosk.service",
+         "inglenook-update-check.timer"])
+    run(["systemctl", "start", "inglenook-update-check.timer"])
+    if any(c.startswith("etc/systemd/journald.conf.d/") for c in changed):
+        os.makedirs("/var/log/journal", exist_ok=True)
+        run(["systemctl", "restart", "systemd-journald.service"])
+        run(["journalctl", "--flush"])          # move the running log onto the card now
+    run(["systemctl", "--user", "-M", "tv@", "restart", "wireplumber.service"], timeout=30)
+    run(["nmcli", "general", "reload", "conf"], timeout=30)
+    run(["systemctl", "restart", "inglenook-agent.service"])
+    started = time.time()
+    if rebuild:
+        log("Preparing the browser (about 2 minutes)…")
+        run(["systemctl", "stop", "inglenook-kiosk.service"])
+        rc, out, err = run(["/usr/local/bin/inglenook-build-profile"], timeout=400)
+        if rc != 0:
+            log("Preparing the browser failed: " + (err or out)[-150:])
+    started = time.time()
+    run(["systemctl", "restart", "inglenook-kiosk.service"])
+    st = load_state()
+    st.setdefault("inglenook", {})["previous"] = previous if previous != version else st.get("inglenook", {}).get("previous", "")
+    save_state(st)
+    if health:
+        log(f"Waiting for inglenook {version} to start…")
+        if not wait_ready(started):
+            st = load_state()
+            failed = st.setdefault("inglenook", {}).setdefault("failed", [])
+            if version not in failed:
+                failed.append(version)
+            save_state(st)
+            if previous and previous != version and os.path.isdir(os.path.join(VERSIONS, previous)):
+                log(f"inglenook {version} didn't start. Going back to {previous}…")
+                activate(previous, health=False)
+                st = load_state()            # "previous" stays the last good one, not the failed version
+                st.setdefault("inglenook", {})["previous"] = previous_before if previous_before != previous else ""
+                save_state(st)
+                raise RuntimeError(f"inglenook {version} didn't start, so the box went back to {previous}.")
+            raise RuntimeError(f"inglenook {version} didn't report that it started.")
+    prune()
+    st = load_state()
+    inglenook = st.setdefault("inglenook", {})
+    if health and version in inglenook.get("failed", []):
+        inglenook["failed"].remove(version)          # it started this time
+    inglenook["current"] = version
+    inglenook["installed"] = installed_versions()
+    inglenook["available"] = bool(inglenook.get("latest")) and version_key(inglenook["latest"]["version"]) > version_key(version)
+    save_state(st)
+    log(f"inglenook {version} is running.")
+
+
+def prune():
+    keep = {current_version(), load_state().get("inglenook", {}).get("previous", "")}
+    for v in installed_versions()[KEEP:]:
+        if v not in keep:
+            shutil.rmtree(os.path.join(VERSIONS, v), ignore_errors=True)
+
+
+# ---- system (apt) -----------------------------------------------------------------
+
+APT_ENV = dict(os.environ, DEBIAN_FRONTEND="noninteractive", LC_ALL="C")
+
+
+def check_system(st):
+    sysst = st.setdefault("system", {})
+    sysst["error"] = ""
+    rc, out, err = run(["apt-get", "update", "-q"], timeout=600, env=APT_ENV)
+    if rc != 0:
+        sysst["error"] = "Couldn't reach the package servers."
+    rc, out, err = run(["apt-get", "-s", "-q", "full-upgrade"], timeout=300, env=APT_ENV)
+    pkgs, security = [], 0
+    for line in out.splitlines():
+        m = re.match(r"^Inst (\S+) (?:\[(\S+)\] )?\((\S+) (.*)\)", line)
+        if m:
+            pkgs.append({"name": m.group(1), "from": m.group(2) or "", "to": m.group(3)})
+            if "-security" in m.group(4) or "Security" in m.group(4):
+                security += 1
+    sysst.update({
+        "checkedAt": time.strftime("%Y-%m-%d %H:%M"),
+        "upgradable": len(pkgs),
+        "security": security,
+        "packages": [p["name"] for p in pkgs][:40],
+    })
+    sysst.update(system_extras())
+    return st
+
+
+def system_extras():
+    rc, out, _ = run(["dpkg-query", "-W", "-f=${Status}", "unattended-upgrades"], timeout=30)
+    installed = rc == 0 and "install ok installed" in out
+    rc, out, _ = run(["apt-config", "shell", "X", "APT::Periodic::Unattended-Upgrade"], timeout=30)
+    on = installed and bool(re.search(r"X='?1", out))
+    undo = last_upgrade()
+    return {
+        "autoSecurityAvailable": installed,
+        "autoSecurity": on,
+        "rebootRequired": os.path.exists("/var/run/reboot-required"),
+        "lastUpdate": {"date": undo["date"], "count": len(undo["packages"])} if undo else None,
+        "undoable": bool(undo) and not undo["missing"],
+        "undoMissing": len(undo["missing"]) if undo else 0,
+    }
+
+
+def last_upgrade():
+    """The last apt run that upgraded packages, with the cached .debs of the
+    versions it replaced (needed to undo it)."""
+    try:
+        with open("/var/log/apt/history.log") as f:
+            entries = f.read().strip().split("\n\n")
+    except OSError:
+        return None
+    for e in reversed(entries):
+        fields = dict(l.split(": ", 1) for l in e.splitlines() if ": " in l)
+        if "Upgrade" not in fields:
+            continue
+        pkgs, missing = [], []
+        for m in re.finditer(r"([^ ,()]+?):([a-z0-9]+) \(([^,()]+), ([^,()]+)\)", fields["Upgrade"]):
+            name, arch, old, new = m.groups()
+            deb = os.path.join("/var/cache/apt/archives", f"{name}_{old.replace(':', '%3a')}_{arch}.deb")
+            pkgs.append({"name": name, "old": old, "new": new, "deb": deb})
+            if not os.path.exists(deb):
+                missing.append(name)
+        return {"date": fields.get("Start-Date", ""), "packages": pkgs, "missing": missing}
+    return None
+
+
+def keep_old_debs(pkgs):
+    """Before upgrading, try to put the installed versions' .debs in the apt
+    cache so the update can be undone (only works while the repository
+    still offers that version)."""
+    for p in pkgs:
+        rc, out, _ = run(["dpkg-query", "-W", "-f=${Version}", p], timeout=30)
+        if rc != 0 or not out:
+            continue
+        run(["sh", "-c", 'cd /var/cache/apt/archives && apt-get download -q "$0=$1"', p, out], timeout=120, env=APT_ENV)
+
+
+def system_install():
+    st = check_system(load_state())
+    save_state(st)
+    pkgs = st["system"].get("packages", [])
+    if not st["system"].get("upgradable"):
+        log("The system is up to date.")
+        return
+    log(f"Keeping the current versions for undo ({len(pkgs)} packages)…")
+    keep_old_debs(pkgs)
+    log("Installing system updates (this can take several minutes)…")
+    rc, out, _ = run(["apt-get", "-y", "-q", "-o", "Dpkg::Options::=--force-confdef",
+                      "-o", "Dpkg::Options::=--force-confold", "full-upgrade"],
+                     timeout=3600, env=APT_ENV, stream=True)
+    if rc != 0:
+        raise RuntimeError("The system update failed: " + (out.splitlines()[-1][:150] if out else "see the log"))
+    st = check_system(load_state())
+    save_state(st)
+    log("System updates installed." + (" Restart the box to finish." if st["system"].get("rebootRequired") else ""))
+
+
+def system_undo():
+    undo = last_upgrade()
+    if not undo:
+        raise ValueError("There's no system update to undo.")
+    if undo["missing"]:
+        raise ValueError(f"Can't undo: the previous versions of {len(undo['missing'])} packages aren't kept on this box.")
+    log(f"Going back to the previous versions of {len(undo['packages'])} packages…")
+    rc, out, _ = run(["dpkg", "-i", "--force-confold"] + [p["deb"] for p in undo["packages"]],
+                     timeout=3600, env=APT_ENV, stream=True)
+    run(["apt-get", "-y", "-q", "-f", "install"], timeout=1800, env=APT_ENV)
+    if rc != 0:
+        raise RuntimeError("Undoing the system update failed.")
+    st = load_state()
+    st.setdefault("system", {}).update(system_extras())
+    save_state(st)
+    log("The last system update was undone.")
+
+
+def set_auto_security(on):
+    if on:
+        rc, out, _ = run(["dpkg-query", "-W", "-f=${Status}", "unattended-upgrades"], timeout=30)
+        if not (rc == 0 and "install ok installed" in out):
+            log("Installing automatic security updates…")
+            rc, out, _ = run(["apt-get", "install", "-y", "-q", "unattended-upgrades"], timeout=900, env=APT_ENV)
+            if rc != 0:
+                raise RuntimeError("Couldn't install unattended-upgrades.")
+    with open("/etc/apt/apt.conf.d/20auto-upgrades", "w") as f:
+        f.write('// inglenook: Settings > Updates > "Install security updates automatically"\n'
+                f'APT::Periodic::Update-Package-Lists "{1 if on else 0}";\n'
+                f'APT::Periodic::Unattended-Upgrade "{1 if on else 0}";\n')
+    st = load_state()
+    st.setdefault("system", {}).update(system_extras())
+    save_state(st)
+    log("Automatic security updates are " + ("on." if on else "off."))
+
+
+# ---- update source (upstream) -------------------------------------------------------
+
+def probe_source(url):
+    url = check_url(url)
+    pem = fetch(url + "inglenook-release-key.pem", 8192).decode()
+    fpr = fingerprint(pem)
+    meta = fetch_latest(url, pem)
+    st = load_state()
+    st["pendingSource"] = {"url": url, "fingerprint": fpr, "latestVersion": meta["version"], "key": pem}
+    save_state(st)
+    log(f"Found inglenook {meta['version']} at {url}")
+
+
+def trust_source(url, fpr):
+    st = load_state()
+    p = st.get("pendingSource") or {}
+    if p.get("url") != url or p.get("fingerprint") != fpr:
+        raise ValueError("Look up the source again before trusting it.")
+    conf = load_conf()
+    conf["source"], conf["publisherKey"] = url, p["key"]
+    save_conf(conf)
+    st.pop("pendingSource", None)
+    save_state(st)
+    log("Update source saved.")
+    st = check_inglenook(load_state(), conf)
+    save_state(st)
+
+
+def reset_source():
+    default = load_json(CONF_DEFAULT, {})
+    conf = load_conf()
+    conf["source"] = default.get("source", "")
+    conf["publisherKey"] = default.get("publisherKey", "")
+    save_conf(conf)
+    st = load_state()
+    st.pop("pendingSource", None)
+    save_state(check_inglenook(st, conf))
+    log("Update source reset to the default.")
+
+
+# ---- entry points -----------------------------------------------------------------------
+
+def refresh_static(st):
+    """Fields Settings always needs, cheap to compute."""
+    conf = load_conf()
+    inglenook = st.setdefault("inglenook", {})
+    inglenook["current"] = current_version()
+    inglenook["installed"] = installed_versions()
+    try:
+        fpr = fingerprint(conf["publisherKey"]) if conf["publisherKey"] else ""
+    except ValueError:
+        fpr = "invalid key"
+    st["source"] = {"url": conf["source"], "fingerprint": fpr, "autoInstall": bool(conf["autoInstall"]),
+                    "default": load_json(CONF_DEFAULT, {}).get("source", "")}
+    st.setdefault("system", {}).update(system_extras())
+    return st
+
+
+def with_job(action, fn):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lock = open(os.path.join(STATE_DIR, "lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("another update task is running", file=sys.stderr)
+        return 1
+    st = refresh_static(load_state())
+    st["job"] = {"action": action, "status": "running", "startedAt": time.strftime("%H:%M:%S"), "message": "", "log": []}
+    save_state(st)
+    try:
+        fn()
+        status, err = "done", ""
+    except Exception as e:
+        status, err = "failed", str(e)[:300]
+        log(err)
+    st = refresh_static(load_state())
+    st["job"]["status"] = status
+    if err:
+        st["job"]["message"] = err
+    save_state(st)
+    return 0 if status == "done" else 1
+
+
+def cmd_check(auto):
+    def go():
+        conf = load_conf()
+        log("Checking for inglenook updates…")
+        st = check_inglenook(load_state(), conf)
+        save_state(st)
+        log("Checking for system updates…")
+        st = check_system(load_state())
+        save_state(st)
+        inglenook = st.get("inglenook", {})
+        if auto and conf.get("autoInstall") and inglenook.get("available") and inglenook.get("latest") and not inglenook.get("latestFailed"):
+            install_inglenook(inglenook["latest"]["version"])
+        log("Check finished.")
+    return with_job("check", go)
+
+
+def read_request():
+    fd = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW)
+    with os.fdopen(fd) as f:
+        data = f.read(4096)
+    os.unlink(REQUEST)
+    req = json.loads(data)
+    if not isinstance(req, dict):
+        raise ValueError("bad request")
+    return req
+
+
+def cmd_run_request():
+    try:
+        req = read_request()
+    except Exception as e:
+        print(f"no valid request: {e}", file=sys.stderr)
+        return 1
+    action = req.get("action")
+    version = str(req.get("version", ""))
+    if action in ("install", "activate") and not VERSION_RE.match(version):
+        return 1
+    actions = {
+        "install": lambda: install_inglenook(version),
+        "activate": lambda: activate(version),
+        "auto-install": lambda: (save_conf({**load_conf(), "autoInstall": bool(req.get("on"))}),
+                                 log("Automatic inglenook updates are " + ("on." if req.get("on") else "off."))),
+        "probe-source": lambda: probe_source(str(req.get("url", ""))[:300]),
+        "trust-source": lambda: trust_source(str(req.get("url", "")), str(req.get("fingerprint", ""))),
+        "reset-source": reset_source,
+        "system-install": system_install,
+        "system-undo": system_undo,
+        "auto-security": lambda: set_auto_security(bool(req.get("on"))),
+    }
+    if action not in actions:
+        return 1
+    return with_job(action, actions[action])
+
+
+def cmd_install_local(path):
+    def go():
+        if os.path.isdir(path):
+            with open(os.path.join(path, "VERSION")) as f:
+                version = f.read().strip()
+            if not VERSION_RE.match(version):
+                raise ValueError("bad VERSION")
+            install_bundle_dir(path, version)
+        else:
+            version = unpack(path)
+        activate(version, health=True)
+    return with_job("install-local", go)
+
+
+def main():
+    os.umask(0o022)
+    os.makedirs(VERSIONS, exist_ok=True)
+    args = sys.argv[1:]
+    if not args:
+        print(__doc__)
+        return 2
+    if args[0] == "check":
+        return cmd_check("--auto" in args)
+    if args[0] == "run-request":
+        return cmd_run_request()
+    if args[0] == "install-local" and len(args) == 2:
+        return cmd_install_local(os.path.abspath(args[1]))
+    if args[0] == "status":
+        print(json.dumps(refresh_static(load_state()), indent=2))
+        return 0
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

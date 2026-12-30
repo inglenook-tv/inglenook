@@ -1,0 +1,24 @@
+/* inglenook remote: the Ctrl "locate pointer" ring. */
+
+.inglenook-locate {
+  position: fixed !important;
+  z-index: 2147483647 !important;
+  width: 260px; height: 260px;
+  margin: -130px 0 0 -130px;
+  border: 6px solid #f6b94c;
+  border-radius: 50%;
+  box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.5);
+  pointer-events: none !important;
+  animation: inglenook-locate 0.7s ease-out forwards;
+}
+@keyframes inglenook-locate {
+  from { transform: scale(1); opacity: 1; }
+  to   { transform: scale(0.08); opacity: 0.2; }
+}
+
+/* No text selection ("highlighting") with the mouse/touchpad on a TV,
+   except where typing happens. */
+html *:not(input):not(textarea):not([contenteditable]):not([contenteditable] *) {
+  -moz-user-select: none !important;
+  user-select: none !important;
+}

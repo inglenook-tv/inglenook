@@ -1,0 +1,8 @@
+[Unit]
+Description=inglenook: carry out the update action chosen in Settings (install, roll back, system update, ...)
+
+[Service]
+Type=oneshot
+# Reads /var/lib/inglenook/settings/update-request.json (written by the agent),
+# validates it and does that one action. Started by the agent through polkit.
+ExecStart=/usr/local/bin/inglenook-update run-request

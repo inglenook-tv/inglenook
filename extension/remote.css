@@ -1,0 +1,7 @@
+/* inglenook remote: the focus ring on websites, visible from the sofa (inglenook amber). */
+.inglenook-focus {
+  outline: 5px solid #f6b94c !important;
+  outline-offset: 3px !important;
+  box-shadow: 0 0 0 9px rgba(0, 0, 0, 0.55) !important;
+  border-radius: 6px;
+}

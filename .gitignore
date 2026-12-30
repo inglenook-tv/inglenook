@@ -1,0 +1,12 @@
+# local test-box access (credentials, helper), never commit
+ssh_host
+ssh_username
+ssh_password
+connect.sh
+
+# Python caches
+__pycache__/
+*.pyc
+
+# release output of tools/make-release.py (upload, never commit)
+dist/

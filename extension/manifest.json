@@ -1,0 +1,76 @@
+{
+  "manifest_version": 2,
+  "name": "inglenook remote",
+  "version": "1.3.2",
+  "description": "inglenook box: TV-remote navigation on websites and a fresh, empty session for every site visit.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "remote@inglenook.tv",
+      "strict_min_version": "128.0"
+    }
+  },
+  "permissions": [
+    "browsingData",
+    "tabs",
+    "webNavigation",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": [
+      "background.js"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "pointer.js"
+      ],
+      "css": [
+        "pointer.css"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "lite.js"
+      ],
+      "run_at": "document_start",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "exclude_matches": [
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "remote.js"
+      ],
+      "css": [
+        "remote.css"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    },
+    {
+      "matches": [
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "home.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "incognito": "spanning"
+}

@@ -1,0 +1,41 @@
+#!/bin/sh
+# inglenook-build-profile: build the clean Firefox profile template that every
+# kiosk session starts from (copied fresh before each start).
+#
+# Firefox runs once headless with the template profile: the policies install
+# uBlock Origin, which downloads and prepares its filter lists. Then Firefox
+# is shut down and everything session-like is removed, so the template has
+# never browsed anything. Run as root; Firefox itself runs as user tv.
+# Re-run regularly (weekly timer) to refresh the filter lists.
+set -eu
+TEMPLATE=/var/lib/inglenook/profile-template
+BUILD=/var/lib/inglenook/profile-build
+WAIT=${1:-120}   # seconds for uBlock Origin to fetch and prepare its lists
+
+rm -rf "$BUILD"
+install -d -o tv -g tv "$BUILD"
+echo "inglenook-build-profile: starting headless Firefox for ${WAIT}s"
+runuser -u tv -- env HOME=/var/lib/inglenook \
+  timeout --signal=TERM --kill-after=20 "$WAIT" \
+  /usr/bin/firefox --headless --no-remote --profile "$BUILD" http://127.0.0.1:8080/ \
+  >/dev/null 2>&1 || true
+sleep 2
+
+# The template must not carry anything from a browsing session.
+cd "$BUILD"
+rm -rf cookies.sqlite* places.sqlite* favicons.sqlite* formhistory.sqlite* \
+       sessionstore* sessionstore-backups webappsstore.sqlite* permissions.sqlite* \
+       content-prefs.sqlite* cache2 startupCache thumbnails crashes minidumps \
+       saved-telemetry-pings datareporting lock .parentlock
+# Site storage except the extension's own (moz-extension) storage.
+if [ -d storage/default ]; then
+  find storage/default -mindepth 1 -maxdepth 1 ! -name 'moz-extension*' -exec rm -rf {} +
+fi
+
+[ -f extensions/uBlock0@raymondhill.net.xpi ] || { echo "uBlock Origin missing in the built profile" >&2; exit 1; }
+chown -R tv:tv "$BUILD"
+rm -rf "$TEMPLATE.old"
+[ -d "$TEMPLATE" ] && mv "$TEMPLATE" "$TEMPLATE.old"
+mv "$BUILD" "$TEMPLATE"
+rm -rf "$TEMPLATE.old"
+echo "inglenook-build-profile: template ready ($(du -sh "$TEMPLATE" | cut -f1))"
