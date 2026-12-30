@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""make-logo.py: build the inglenook logo files from the arch mark and the
-URW Gothic Demi font (fonts-urw-base35), with the letters turned into
-outlines so the logo looks the same on every machine.
+"""make-logo.py: build the inglenook logo files. The wordmark is
+"inglenook" in URW Gothic Demi (fonts-urw-base35), turned into outlines so
+it looks the same on every machine; its second "n" is the lamp-lit arch:
+an amber arch drawn to that n's own width, x-height and stem, with the
+lamp low in its doorway.
 
 Writes:
   brand/mark.svg         the lamp-lit arch on its own
-  brand/logo.svg         arch + "inglenook" (light text, for dark backgrounds)
+  brand/logo.svg         the wordmark (light text, for dark backgrounds)
   brand/avatar.svg/.png  square 1024 px picture (arch on the warm background),
                          for GitHub/social profile pictures
   site/logo.svg          copy of brand/logo.svg for the box's screens
@@ -45,8 +47,10 @@ def mark_group(x, y, h, gid):
 
 
 def text_outline(text, size):
-    """Outline path of `text` in URW Gothic Demi at `size` px, baseline at y=0.
-    Returns (path d, ink left, ink right, ink top, ink bottom)."""
+    """Outlines of `text` in URW Gothic Demi at `size` px, baseline at y=0.
+    Returns {char index: [subpath, ...]} where a subpath is a list of
+    (cairo path type, points); each closed shape is given to the letter
+    whose box holds its centre."""
     surf = cairo.RecordingSurface(cairo.CONTENT_COLOR_ALPHA, None)
     ctx = cairo.Context(surf)
     layout = PangoCairo.create_layout(ctx)
@@ -65,13 +69,36 @@ def text_outline(text, size):
     base = layout.get_baseline() / Pango.SCALE
     ctx.move_to(0, -base)
     PangoCairo.layout_path(ctx, layout)
-    d = []
+    starts = [layout.index_to_pos(i).x / Pango.SCALE for i in range(len(text))]
+    subs, cur = [], []
     for kind, pts in ctx.copy_path():
-        p = " ".join(f"{v:.2f}" for v in pts)
-        d.append({cairo.PATH_MOVE_TO: "M", cairo.PATH_LINE_TO: "L",
-                  cairo.PATH_CURVE_TO: "C", cairo.PATH_CLOSE_PATH: "Z"}[kind] + p)
-    x0, y0, x1, y1 = ctx.fill_extents()
-    return "".join(d), x0, x1, y0, y1
+        if kind == cairo.PATH_MOVE_TO and cur:
+            subs.append(cur)
+            cur = []
+        cur.append((kind, pts))
+    subs.append(cur)
+    letters = {}
+    for sp in subs:
+        x0, x1, _, _ = bbox([sp])
+        c = (x0 + x1) / 2
+        letters.setdefault(max(i for i, x in enumerate(starts) if x <= c), []).append(sp)
+    return letters
+
+
+def bbox(subpaths):
+    xs = [p[i] for sp in subpaths for _, p in sp for i in range(0, len(p), 2)]
+    ys = [p[i] for sp in subpaths for _, p in sp for i in range(1, len(p), 2)]
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def path_d(subpaths):
+    out = []
+    for sp in subpaths:
+        for kind, pts in sp:
+            out.append({cairo.PATH_MOVE_TO: "M", cairo.PATH_LINE_TO: "L",
+                        cairo.PATH_CURVE_TO: "C", cairo.PATH_CLOSE_PATH: "Z"}[kind]
+                       + " ".join(f"{v:.2f}" for v in pts))
+    return "".join(out)
 
 
 def write(path, data):
@@ -84,21 +111,29 @@ def write(path, data):
 
 def main():
     size = 100
-    d, tx0, tx1, ty0, ty1 = text_outline("inglenook", size)
-    cap = -ty0                      # top of "l"/"k" above the baseline
-    gap = 0.26 * size
-    mark_h = cap                    # the arch stands as tall as the "l"
-    mark_w = mark_h * 48 / 54
-    text_x = mark_w + gap - tx0     # shift the text so its ink starts after the gap
-    top, bottom = -cap, ty1         # bottom = the "g" descender
+    text = "inglenook"
+    letters = text_outline(text, size)
+    arch_i = 5                                    # the second "n"
+    assert text[arch_i] == "n"
+    others = [sp for i, sps in sorted(letters.items()) if i != arch_i for sp in sps]
+    # The arch takes the n's place: same width, x-height and stem.
+    nx0, nx1, ny0, _ = bbox(letters[arch_i])
+    xh = -ny0
+    stem = 0.2335 * xh                            # URW Gothic Demi n stem / x-height
+    big = (nx1 - nx0) / 2
+    small = big - stem
+    cy = -xh + big
+    arch = (f"M{nx0:.2f} 0V{cy:.2f}A{big:.2f} {big:.2f} 0 0 1 {nx1:.2f} {cy:.2f}V0"
+            f"H{nx1 - stem:.2f}V{cy:.2f}A{small:.2f} {small:.2f} 0 0 0 {nx0 + stem:.2f} {cy:.2f}V0Z")
+    lamp = f'<circle cx="{(nx0 + nx1) / 2:.2f}" cy="{-0.21 * xh:.2f}" r="{0.075 * xh:.2f}" fill="#f6b94c"/>'
+    x0, x1, y0, y1 = bbox(others)
     pad = 2
-    w = text_x + tx1 + pad
-    vb = f"{-pad} {top - pad:.2f} {w + pad:.2f} {bottom - top + 2 * pad:.2f}"
+    vb = f"{x0 - pad:.2f} {y0 - pad:.2f} {x1 - x0 + 2 * pad:.2f} {y1 - y0 + 2 * pad:.2f}"
 
     logo = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{vb}" role="img" aria-label="inglenook">'
             f'<title>inglenook</title><defs>{GRAD.format(id="ig")}</defs>'
-            f'{mark_group(0, 0, mark_h, "ig")}'
-            f'<path transform="translate({text_x:.2f} 0)" fill="{TEXT}" d="{d}"/></svg>\n')
+            f'<path fill="{TEXT}" d="{path_d(others)}"/>'
+            f'<path d="{arch}" fill="url(#ig)"/>{lamp}</svg>\n')
     mark = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="8 6 48 54" role="img" aria-label="inglenook">'
             f'<title>inglenook</title><defs>{GRAD.format(id="ig")}</defs>'
             f'<path fill-rule="evenodd" d="{ARCH}" fill="url(#ig)"/>'
