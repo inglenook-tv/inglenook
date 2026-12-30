@@ -4,7 +4,7 @@
 set -uo pipefail
 version="$1" ubo_sha256="$2" bad=0
 check() {   # description, command...
-  if "${@:2}" >/dev/null 2>&1; then echo "ok    $1"; else echo "FAIL  $1"; bad=1; fi
+  if "${@:2}" >/dev/null 2>&1; then echo "ok    $1"; else echo "FAIL  $1"; echo "::error::image check failed: $1"; bad=1; fi
 }
 not() { ! "$@"; }
 enabled() { [ "$(systemctl is-enabled "$1" 2>/dev/null)" = enabled ]; }
@@ -48,5 +48,8 @@ agent=$!
 sleep 2
 check "the agent serves the home screen" curl -fsS http://127.0.0.1:8080/sites.json
 check "the agent lists Wi-Fi countries" sh -c 'curl -fsS -H "X-Inglenook: 1" http://127.0.0.1:8080/api/wifi/countries | grep -q "\"NL\""'
+# Wait until it's really gone: it holds the image open, and build.sh unmounts
+# the image next.
 kill "$agent"
+wait "$agent"
 exit "$bad"

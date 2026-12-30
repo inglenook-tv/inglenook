@@ -7,7 +7,9 @@
 # chroot), root, internet access and about 10 GB of free space. Normally run
 # by .github/workflows/image.yml. Writes inglenook-<version>.img.xz and its
 # .sha256.
-set -euo pipefail
+set -Eeuo pipefail
+# "::error::" shows on the workflow run's page, also to people who can't see logs.
+trap 'rc=$?; echo "::error::image/build.sh line $LINENO failed (exit $rc): $BASH_COMMAND"' ERR
 version="${1:?usage: sudo $0 <version> [output folder]}"
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(dirname "$here")"
@@ -59,6 +61,7 @@ mount "${loop}p1" "$mnt/boot/firmware"
 mount -t proc proc "$mnt/proc"
 mount -t sysfs -o ro sysfs "$mnt/sys"
 mount --bind /dev "$mnt/dev"
+mount --make-private "$mnt/dev"         # or the next two would also land on the host's /dev
 mount --bind /dev/pts "$mnt/dev/pts"
 mount -t tmpfs tmpfs "$mnt/dev/shm"
 mount -t tmpfs tmpfs "$mnt/run"
