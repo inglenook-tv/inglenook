@@ -8,12 +8,50 @@ extension for remote navigation, a small local agent for the Settings menu.
 It needs no server or account of any kind.
 
 - Design, decisions and findings: [docs/design-notes.md](docs/design-notes.md).
-- Install on a test box: `tools/deploy-box.sh <ip> [~/.ssh/inglenook]`.
-- Publish an update: `tools/make-release.py <version> --notes "..."`,
-  then upload `dist/` to the update source (see [docs/design-notes.md](docs/design-notes.md), "Updates").
-  Boxes pick the source in Settings > Updates, so forks can publish their
-  own releases.
+- Install: see below. A ready-to-flash image is being built
+  ([image/](image/)) but isn't released yet.
+- Publish an update or an image: [docs/releasing.md](docs/releasing.md).
+  Boxes pick their update source in Settings > Updates, so forks can publish
+  their own releases.
 - Project website: [inglenook.tv](https://inglenook.tv), source in [website/](website/) (static, no build step).
+
+## Install today
+
+Until the image is released, installing takes a computer with SSH and some
+comfort with Linux. You need a Raspberry Pi 4 (2 GB or more), a microSD card
+and an SSH key pair.
+
+1. **Write the card.** Use [Raspberry Pi Imager](https://www.raspberrypi.com/software/)
+   to write *Raspberry Pi OS Lite (64-bit)*, Debian 13 "Trixie", without
+   customisation.
+2. **Set up the first start.** On the card's boot partition, replace
+   `user-data` with [cloud-init/user-data.template](cloud-init/user-data.template),
+   with your own values for `@HOSTNAME@` and `@SSH_KEY@` (your **public** key). This
+   creates user `tv`, who can log in only with that key and has
+   passwordless `sudo`: fine for a box you're testing, more access than a
+   living-room box should have.
+3. **Start the Pi on a network cable** and find its address in your router.
+4. **Install the packages and uBlock Origin**, on the box (`ssh tv@<address>`):
+
+   ```bash
+   sudo systemctl disable --now userconfig.service
+   sudo apt update
+   sudo apt install --no-install-recommends sway
+   sudo apt install firefox v4l-utils ir-keytable fonts-urw-base35 pipewire-pulse wireplumber
+   sudo mkdir -p /opt/inglenook/firefox
+   ```
+
+   Then take `UBO_URL` and `UBO_SHA256` from [image/base.env](image/base.env),
+   download that file, check it with `sha256sum`, and save it as
+   `/opt/inglenook/firefox/ublock-origin.xpi`.
+5. **Install inglenook**, from a clone of this repository on your computer:
+
+   ```bash
+   tools/deploy-box.sh <address> ~/.ssh/<your-key>
+   ```
+
+   It takes about 2 minutes, then the home screen appears on the TV. Run it
+   again to install later changes.
 
 **Licence:** MIT ([LICENSE](LICENSE)). The site logos and the software
 installed on a box keep their own terms; see

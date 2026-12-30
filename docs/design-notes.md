@@ -1,157 +1,37 @@
 # inglenook design notes
 
-> **2026-12-29 (later): direction changed.** The box is now a **launcher
-> for existing streaming websites**: a home screen of site cards (from
-> `site/sites.json`), each opened in the browser and navigated with the TV
-> remote; **every visit starts with a fresh, empty browser session**. No
-> logins. See "Site launcher" below; the earlier "local video directory"
-> idea is replaced.
+inglenook is a launcher for websites on a TV: a home screen of cards, each
+opening a site in Firefox, driven with the TV's own remote. Every visit starts
+with an empty browser session, so there are no logins.
 
-The boxes boot straight into a full-screen web engine showing our own TV
-website.
+This page is the project's working log: what was decided, measured and tried,
+by date. Start with "The box today"; the dated sections explain why.
+Publishing is in [releasing.md](releasing.md).
 
-## Decisions (2026-12-29)
-
-| Topic | Decision |
-|---|---|
-| OS | **Raspberry Pi OS Lite** (64-bit), Pi 4 |
-| Website | **Runs locally on each box**: a directory of videos to watch; the videos themselves are on the public internet |
-| Updates | Must be **updatable remotely** (site and box software) |
-| Settings | Needs an **on-screen settings menu like a media centre's**: see and change system settings (Wi-Fi, etc.) with the TV remote |
-
-## Architecture (proposal)
+## The box today
 
 ```
-TV remote ──HDMI-CEC──> kernel CEC (/dev/cec0, playback device "inglenook")
-                         └─ key events (arrows, OK, Back) ─┐
-                                                           v
-cog (WPE WebKit), full screen on DRM/KMS ──> http://127.0.0.1:8080/
-                                                           │
-inglenook-agent (local service, 127.0.0.1 only) <───────────┘
-  ├─ serves the site from /opt/inglenook/site/current
-  └─ JSON API for the settings menu: Wi-Fi scan/connect (NetworkManager),
-     network info, hostname, display, CEC, updates (version, check now),
-     reboot/shutdown, about
-updater (systemd timer) ──HTTPS──> public repo/releases (read-only, no
-  credentials on the box) → download new version, verify, swap atomically,
-  reload the browser
+TV remote ──HDMI-CEC──> kernel CEC keys ──> sway (kiosk) ──> Firefox, full screen
+                                                               ├─ uBlock Origin
+                                                               └─ inglenook remote (extension/)
+                                                                        │
+inglenook-agent (user tv, 127.0.0.1:8080 only) <────────────────────────┘
+  ├─ home screen and Settings (site/)
+  └─ settings API: Wi-Fi, TV link, updates, power
+        │ polkit: only the listed actions
+        v
+NetworkManager, systemd, inglenook-update, inglenook-wifi-country (root)
 ```
 
-- **Web engine:** WPE WebKit with the `cog` launcher (built for set-top
-  boxes; video through GStreamer with the Pi 4 hardware decoder). Chromium
-  kiosk is the fallback if WPE disappoints.
-- **Remote:** Linux kernel HDMI-CEC (no libcec daemon needed); the
-  box claims a playback address and TV-remote presses arrive as key events.
-  The site does its own focus handling (spatial navigation).
-- **Video:** HTML5 video in WPE first; if a format plays badly, hand the URL
-  to `mpv` full screen and return when it ends.
-- **Settings menu:** pages of our own site, backed by the agent's API
-  (Wi-Fi via NetworkManager, etc.). Reachable with the remote, no PIN.
-- **Remote updates:** boxes **pull** from a public HTTPS source on a timer
-  (and on "Check for updates" in Settings). Nothing listens on the network;
-  no inbound access to the homes the boxes are in. OS
-  security updates via `unattended-upgrades`.
-- **Image:** build our own Raspberry Pi OS Lite image with everything
-  pre-installed (first boot may have no network until Wi-Fi is set up), then
-  flash it with a new flash tool (find card, write, verify, add
-  per-box options such as an SSH key for test boxes).
-
-## Phases
-
-1. **Prototype on the test Pi** (spare card): Raspberry Pi OS Lite + cog
-   showing a local hello page; TV remote arrows/OK/Back reach the page over
-   CEC; a test video plays smoothly in the page. Measure what plays well.
-2. **Agent + settings menu:** Wi-Fi list/connect, network info, reboot,
-   version; first boot without network lands on the Wi-Fi page.
-3. **Updates:** versioned site bundles from a public repo, atomic swap,
-   rollback if the new version fails to start.
-4. **Image + flashing:** reproducible image build, a flash tool and a
-   box check.
-5. **The real site:** video directory design and content.
-
-## Open questions
-
-- Public update source: GitHub or Codeberg (repo + releases or Pages).
-- Raspberry Pi OS release to base on (check current release and how it
-  does first-boot customisation) and image build tool (rpi-image-gen /
-  pi-gen).
-- Which video formats/hosts the directory will link to (decides whether
-  WPE playback is enough or `mpv` hand-off is needed).
-
-## Prototype findings (2026-12-29, test Pi, Raspberry Pi OS Lite Trixie 2026-12-24)
-
-- **First boot (cloud-init):** `user-data`/`network-config`/`meta-data` on
-  the boot partition. The image's `meta-data` spells the key `instance_id`,
-  which cloud-init ignores (it stays `nocloud`); to re-run first-boot setup
-  use **`instance-id:`** (hyphen). Wi-Fi in `network-config` needs
-  `regulatory-domain` or the radio stays off.
-- **Web engine:** `cog` 0.18.4 / WPE WebKit 2.48.3. Needs `libgles2` (not in
-  Lite) and `--platform=drm --platform-params=renderer=gles` (the default
-  `modeset` renderer fails: "failed to create framebuffer").
-- **Remote over CEC:** kernel CEC works without libcec. The box must
-  register as a playback device **and announce itself as active source**,
-  or many TVs forward no keys (`inglenook-cec`). The kernel's CEC key
-  map sends `KEY_OK`/`KEY_EXIT`, which WebKit can't name ("Unidentified",
-  "Close"); `/etc/rc_keymaps/inglenook-cec.toml` maps OK → Enter and
-  Back/Exit → Escape (registered in `/etc/rc_maps.cfg`).
-- **Video:** WebKit's bubblewrap sandbox hides `/dev/video*`, forcing
-  software H.264 (`av:h264`, 1-2 fps at 1080p). With
-  `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` the hardware decoder
-  (`v4l2h264dec`) plays 1080p in real time with 0 dropped frames; the kiosk
-  service is sandboxed by systemd instead (`DeviceAllow` drm, video4linux,
-  input **rw**, alsa). Better later: get `/dev/video*` into WebKit's sandbox
-  (cog has no option for it today).
-- **Sound:** `/etc/asound.conf` default → `hdmi:CARD=vc4hdmi0` (HDMI 1).
-- **HLS:** this WebKit build doesn't play `.m3u8` natively (error 4); with
-  **hls.js** (MSE) it plays with adaptive quality: first frame 1.1 s, 0
-  stalls in 40 s, 720p → 1080p.
-- **Local files** need a server with **HTTP Range** support
-  (`agent/rangeserver.py`); plain `python3 -m http.server` fails.
-- **Wi-Fi was the stutter:** the Pi joined 2.4 GHz with power save on and
-  got only a few Mbit/s, although the network also offered 5 GHz. Wi-Fi
-  power save off (`NetworkManager/conf.d/inglenook-wifi.conf`) and 5 GHz
-  (`802-11-wireless.band a` on the test box): downloads then reached the
-  full speed of the internet connection. The on-screen Wi-Fi page should
-  prefer 5 GHz when both are offered.
-- Local playback (file served from the Pi): first frame 0.6 s, 0 stalls.
-
-## Site launcher (current direction)
-
-- **Home screen** `site/index.html`: a grid of cards (4 per row) built
-  from `site/sites.json` (name, subtitle, url, colour, optional logo).
-  Arrows move, OK opens the site in the same browser.
-- **Fresh session:** the kiosk keeps all browser data (cookies, storage,
-  cache) in `/run/inglenook/profile`, wiped before every start
-  (`ExecStartPre`). When the home screen is reached again with Back, it asks
-  the agent (`POST /api/fresh-session`) to restart the browser, so each site
-  visit starts empty.
-- **Agent** `agent/inglenook-agent.py` (user `tv`, 127.0.0.1:8080): serves
-  the home screen with Range support; the reset endpoint only accepts our
-  own origin plus the `X-Inglenook` header (websites can't send it
-  cross-origin; CORS preflights are refused). Tested locally: own page 204,
-  no header / wrong origin 403, preflight 405.
-- **Remote on websites:** WebKit spatial navigation
-  (`--enable-spatial-navigation=true`, to verify on the box) for arrows +
-  OK. **Back on a site** still needs work: websites ignore Escape, so the
-  Back button must trigger browser history back (check whether cog has a
-  built-in shortcut such as Alt+Left, then translate the remote's Back to
-  it with a small key daemon).
-- **Example cards** were free, legitimate sites (Internet Archive films,
-  NASA+, Pluto TV, Wikipedia); removed 2026-12-30, see
-  "Sinya card and the wordmark".
-- **Limits:** DRM services (Netflix, Disney+, Prime) can't play (no
-  Widevine in WPE on the Pi); desktop-only sites may need a pointer mode or
-  per-site tweaks; ad-heavy sites work badly with a remote.
-
-### Next
-
-1. Pi back online → deploy agent + kiosk changes, verify spatial navigation
-   flag and fresh-session restart.
-2. Back key on websites (key daemon → history back).
-3. Pointer mode for sites where spatial navigation fails; on-screen
-   keyboard for search boxes.
-4. Optional: content blocker list (cog supports WebKit content filters) to
-   cut ads and pop-ups.
+| Part | Where | Notes |
+|---|---|---|
+| Base system | Raspberry Pi OS Lite, 64-bit, on a Pi 4 | |
+| Home screen, Settings | `site/` | cards come from `site/sites.json` |
+| Remote control on websites, wipe after each visit, per-site rules | `extension/` | |
+| Local service | `agent/` | runs without privileges; root work goes through systemd units |
+| System files | `rootfs/` | copied to `/` by the updater |
+| Updates and rollback | `rootfs/usr/local/bin/inglenook-update` | signed; versions side by side |
+| SD-card image | `image/` | built by GitHub Actions |
 
 ## Firefox + uBlock Origin (2026-12-29, current)
 
@@ -577,9 +457,8 @@ systemd units), agent endpoints in `settings_api.py`, Settings > Updates.
   any static https host; that folder's URL is the **update source**.
   The private key comes from `make-release.py --init-key`
   (`~/.config/inglenook/release-key.pem`), made by the publisher on their own
-  machine and kept offline. Where the public releases
-  live is still open; until then
-  `rootfs/etc/inglenook/update-default.json` has no source.
+  machine and kept offline. The default source is set in
+  `rootfs/etc/inglenook/update-default.json` (see [releasing.md](releasing.md)).
 - **Layout (2026-12-30, streamlined):** the old single
   page was taller than the panel and the whole System part sat below its
   edge with nothing hinting at it. Now two views, each fitting on screen:
@@ -663,3 +542,175 @@ setting needed restart + flush.
 .debs kept, so it becomes available from the first update on).
 - Persistent system log (`journald.conf.d/inglenook.conf`, 50 MB): the test box
   froze on 2026-12-29 (at 82-84 °C) and the log was lost on power cycle.
+
+## Image and Wi-Fi country (2026-12-29)
+
+- **Decided:** the update signing key stays on the publisher's machine;
+  updates are served from `https://inglenook.tv/updates/`, images from GitHub
+  Releases. A GitHub Actions secret was the alternative; it would have let
+  GitHub sign updates for every box.
+- **Build:** `image/build.sh` changes the official image in a chroot on
+  GitHub's arm64 runner rather than building an OS from scratch.
+  `inglenook-update install-local --image` is the normal install without
+  starting services or waiting for the home screen.
+- **Start-up disk:** Raspberry Pi OS sets `MODULES=dep`, which packs only the
+  drivers of the machine it runs on. On a build server that would leave a Pi
+  unable to start, so the build uses `MODULES=most`.
+- **Wi-Fi country:** the stock image keeps the radio off until
+  `raspi-config` sets a country. Settings > Internet asks for it (first letter,
+  then country; only countries in the kernel's `regulatory.db`).
+  The agent writes the choice; `inglenook-wifi-country.service` checks it and
+  calls `raspi-config`. Kept in `/boot/firmware/cmdline.txt`.
+- **Tested** with a simulated box (fake `nmcli`, `systemctl` and
+  `raspi-config`): the picker with arrow keys, refused requests, the updater's
+  image mode. **Not yet tested:** the image build itself, and any of this on a Pi.
+
+## History: the first design (WPE/cog, dropped)
+
+The first prototype used the WPE WebKit browser through `cog`, first for a
+local video directory, then for the card screen. Firefox replaced it (see
+"Firefox + uBlock Origin"). The findings on CEC, Wi-Fi power saving and
+cloud-init still hold.
+
+### Decisions (2026-12-29)
+
+| Topic | Decision |
+|---|---|
+| OS | **Raspberry Pi OS Lite** (64-bit), Pi 4 |
+| Website | **Runs locally on each box**: a directory of videos to watch; the videos themselves are on the public internet |
+| Updates | Must be **updatable remotely** (site and box software) |
+| Settings | Needs an **on-screen settings menu like a media centre's**: see and change system settings (Wi-Fi, etc.) with the TV remote |
+
+### Architecture (proposal)
+
+```
+TV remote ──HDMI-CEC──> kernel CEC (/dev/cec0, playback device "inglenook")
+                         └─ key events (arrows, OK, Back) ─┐
+                                                           v
+cog (WPE WebKit), full screen on DRM/KMS ──> http://127.0.0.1:8080/
+                                                           │
+inglenook-agent (local service, 127.0.0.1 only) <───────────┘
+  ├─ serves the site from /opt/inglenook/site/current
+  └─ JSON API for the settings menu: Wi-Fi scan/connect (NetworkManager),
+     network info, hostname, display, CEC, updates (version, check now),
+     reboot/shutdown, about
+updater (systemd timer) ──HTTPS──> public repo/releases (read-only, no
+  credentials on the box) → download new version, verify, swap atomically,
+  reload the browser
+```
+
+- **Web engine:** WPE WebKit with the `cog` launcher (built for set-top
+  boxes; video through GStreamer with the Pi 4 hardware decoder). Chromium
+  kiosk is the fallback if WPE disappoints.
+- **Remote:** Linux kernel HDMI-CEC (no libcec daemon needed); the
+  box claims a playback address and TV-remote presses arrive as key events.
+  The site does its own focus handling (spatial navigation).
+- **Video:** HTML5 video in WPE first; if a format plays badly, hand the URL
+  to `mpv` full screen and return when it ends.
+- **Settings menu:** pages of our own site, backed by the agent's API
+  (Wi-Fi via NetworkManager, etc.). Reachable with the remote, no PIN.
+- **Remote updates:** boxes **pull** from a public HTTPS source on a timer
+  (and on "Check for updates" in Settings). Nothing listens on the network;
+  no inbound access to the homes the boxes are in. OS
+  security updates via `unattended-upgrades`.
+- **Image:** build our own Raspberry Pi OS Lite image with everything
+  pre-installed (first boot may have no network until Wi-Fi is set up), then
+  flash it with a new flash tool (find card, write, verify, add
+  per-box options such as an SSH key for test boxes).
+
+### Phases
+
+1. **Prototype on the test Pi** (spare card): Raspberry Pi OS Lite + cog
+   showing a local hello page; TV remote arrows/OK/Back reach the page over
+   CEC; a test video plays smoothly in the page. Measure what plays well.
+2. **Agent + settings menu:** Wi-Fi list/connect, network info, reboot,
+   version; first boot without network lands on the Wi-Fi page.
+3. **Updates:** versioned site bundles from a public repo, atomic swap,
+   rollback if the new version fails to start.
+4. **Image + flashing:** reproducible image build, a flash tool and a
+   box check.
+5. **The real site:** video directory design and content.
+
+### Open questions
+
+- Public update source: GitHub or Codeberg (repo + releases or Pages).
+- Raspberry Pi OS release to base on (check current release and how it
+  does first-boot customisation) and image build tool (rpi-image-gen /
+  pi-gen).
+- Which video formats/hosts the directory will link to (decides whether
+  WPE playback is enough or `mpv` hand-off is needed).
+
+### Prototype findings (2026-12-29, test Pi, Raspberry Pi OS Lite Trixie 2026-12-24)
+
+- **First boot (cloud-init):** `user-data`/`network-config`/`meta-data` on
+  the boot partition. The image's `meta-data` spells the key `instance_id`,
+  which cloud-init ignores (it stays `nocloud`); to re-run first-boot setup
+  use **`instance-id:`** (hyphen). Wi-Fi in `network-config` needs
+  `regulatory-domain` or the radio stays off.
+- **Web engine:** `cog` 0.18.4 / WPE WebKit 2.48.3. Needs `libgles2` (not in
+  Lite) and `--platform=drm --platform-params=renderer=gles` (the default
+  `modeset` renderer fails: "failed to create framebuffer").
+- **Remote over CEC:** kernel CEC works without libcec. The box must
+  register as a playback device **and announce itself as active source**,
+  or many TVs forward no keys (`inglenook-cec`). The kernel's CEC key
+  map sends `KEY_OK`/`KEY_EXIT`, which WebKit can't name ("Unidentified",
+  "Close"); `/etc/rc_keymaps/inglenook-cec.toml` maps OK → Enter and
+  Back/Exit → Escape (registered in `/etc/rc_maps.cfg`).
+- **Video:** WebKit's bubblewrap sandbox hides `/dev/video*`, forcing
+  software H.264 (`av:h264`, 1-2 fps at 1080p). With
+  `WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1` the hardware decoder
+  (`v4l2h264dec`) plays 1080p in real time with 0 dropped frames; the kiosk
+  service is sandboxed by systemd instead (`DeviceAllow` drm, video4linux,
+  input **rw**, alsa). Better later: get `/dev/video*` into WebKit's sandbox
+  (cog has no option for it today).
+- **Sound:** `/etc/asound.conf` default → `hdmi:CARD=vc4hdmi0` (HDMI 1).
+- **HLS:** this WebKit build doesn't play `.m3u8` natively (error 4); with
+  **hls.js** (MSE) it plays with adaptive quality: first frame 1.1 s, 0
+  stalls in 40 s, 720p → 1080p.
+- **Local files** need a server with **HTTP Range** support
+  (`agent/rangeserver.py`); plain `python3 -m http.server` fails.
+- **Wi-Fi was the stutter:** the Pi joined 2.4 GHz with power save on and
+  got only a few Mbit/s, although the network also offered 5 GHz. Wi-Fi
+  power save off (`NetworkManager/conf.d/inglenook-wifi.conf`) and 5 GHz
+  (`802-11-wireless.band a` on the test box): downloads then reached the
+  full speed of the internet connection. The on-screen Wi-Fi page should
+  prefer 5 GHz when both are offered.
+- Local playback (file served from the Pi): first frame 0.6 s, 0 stalls.
+
+### Site launcher (WPE prototype)
+
+- **Home screen** `site/index.html`: a grid of cards (4 per row) built
+  from `site/sites.json` (name, subtitle, url, colour, optional logo).
+  Arrows move, OK opens the site in the same browser.
+- **Fresh session:** the kiosk keeps all browser data (cookies, storage,
+  cache) in `/run/inglenook/profile`, wiped before every start
+  (`ExecStartPre`). When the home screen is reached again with Back, it asks
+  the agent (`POST /api/fresh-session`) to restart the browser, so each site
+  visit starts empty.
+- **Agent** `agent/inglenook-agent.py` (user `tv`, 127.0.0.1:8080): serves
+  the home screen with Range support; the reset endpoint only accepts our
+  own origin plus the `X-Inglenook` header (websites can't send it
+  cross-origin; CORS preflights are refused). Tested locally: own page 204,
+  no header / wrong origin 403, preflight 405.
+- **Remote on websites:** WebKit spatial navigation
+  (`--enable-spatial-navigation=true`, to verify on the box) for arrows +
+  OK. **Back on a site** still needs work: websites ignore Escape, so the
+  Back button must trigger browser history back (check whether cog has a
+  built-in shortcut such as Alt+Left, then translate the remote's Back to
+  it with a small key daemon).
+- **Example cards** were free, legitimate sites (Internet Archive films,
+  NASA+, Pluto TV, Wikipedia); removed 2026-12-30, see
+  "Sinya card and the wordmark".
+- **Limits:** DRM services (Netflix, Disney+, Prime) can't play (no
+  Widevine in WPE on the Pi); desktop-only sites may need a pointer mode or
+  per-site tweaks; ad-heavy sites work badly with a remote.
+
+#### Next
+
+1. Pi back online → deploy agent + kiosk changes, verify spatial navigation
+   flag and fresh-session restart.
+2. Back key on websites (key daemon → history back).
+3. Pointer mode for sites where spatial navigation fails; on-screen
+   keyboard for search boxes.
+4. Optional: content blocker list (cog supports WebKit content filters) to
+   cut ads and pop-ups.

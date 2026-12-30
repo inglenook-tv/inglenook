@@ -5,5 +5,6 @@ Static site for the public inglenook page: `index.html`, `style.css`,
 external requests. Preview: open `index.html` in a browser.
 
 Published from the `inglenook-tv/inglenook-tv.github.io` repo at https://inglenook.tv
-(add a `CNAME` file containing `inglenook.tv` there). Before publishing, finalise the
-"Set it up" steps once the image exists.
+(that repo adds `CNAME`, `.nojekyll`, its own `README.md` and the signed
+`updates/`; leave them alone when copying). When the first image is released,
+update the "Set it up" section.
