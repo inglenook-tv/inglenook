@@ -6,8 +6,9 @@
 - POST /api/show-pointer (from the inglenook extension only): makes sway show
   the mouse pointer (sway hides it on any key press, Ctrl included; Ctrl is
   the "find the pointer" key).
-- /api/wifi, /api/wifi/networks, /api/cec, /api/about, /api/update (GET)
-  and /api/wifi/connect|forget|radio, /api/cec/reconnect, /api/power,
+- /api/wifi, /api/wifi/networks|countries, /api/cec, /api/about,
+  /api/update (GET)
+  and /api/wifi/connect|forget|radio|country, /api/cec/reconnect, /api/power,
   /api/update... (POST): the Settings menu (settings_api.py).
   Need the X-Inglenook header; POSTs only from our own pages.
 - POST /api/fresh-session: restarts the browser so the next site visit

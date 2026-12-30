@@ -1,0 +1,8 @@
+[Unit]
+Description=inglenook: apply the Wi-Fi country chosen in Settings
+
+[Service]
+Type=oneshot
+# Reads /var/lib/inglenook/settings/wifi-country-request (written by the
+# agent) and checks it. Started by the agent through polkit.
+ExecStart=/usr/local/bin/inglenook-wifi-country

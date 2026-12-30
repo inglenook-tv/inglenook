@@ -46,6 +46,11 @@ main { display: grid; grid-template-columns: 440px 1fr; gap: 48px; padding: 52px
 .big { font-family: var(--wordmark); font-size: 72px; font-weight: 700; margin: 18px 0; color: var(--amber); }
 .cols { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-height: 470px; overflow: hidden; padding: 8px 10px; margin: 0 -10px; }
 
+/* Wi-Fi country picker */
+.letters { gap: 12px; padding: 4px; }
+.letters .btn { min-width: 34px; text-align: center; padding: 14px 20px; }
+.countries { max-height: 236px; }
+
 .block { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); }
 .block-title { font-size: 29px; font-weight: 700; margin-bottom: 4px; }
 .block .status { margin: 2px 0 10px; }

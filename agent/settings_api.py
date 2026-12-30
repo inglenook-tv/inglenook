@@ -94,12 +94,17 @@ def wifi_status():
             "speedMbps": int(speed) if speed.lstrip("-").isdigit() and int(speed) > 0 else None,
         }
 
+    country = wifi_country()
     connectivity = run(["nmcli", "-t", "-f", "CONNECTIVITY", "general"])[1].strip() or "unknown"
     online = bool(connected) or bool(ethernet and ethernet["connected"])
     return {
         "hasWifi": wifi_dev is not None,
         "hasEthernet": eth_dev is not None,
         "wifiEnabled": radio,
+        "wifiCountry": country,
+        # A new box: the radio stays off until the country is chosen. (With the
+        # radio on, the country was set some other way, e.g. cloud-init.)
+        "needsCountry": wifi_dev is not None and not country and not radio,
         "wifi": connected,
         "wifiState": devs.get(wifi_dev, {}).get("state", "unavailable") if wifi_dev else "none",
         "ethernet": ethernet or {"plugged": False, "connected": False, "ip": "", "speedMbps": None, "state": "none"},
@@ -183,6 +188,66 @@ def wifi_forget(ssid):
 def wifi_radio(on):
     rc, _, err = run(["nmcli", "radio", "wifi", "on" if on else "off"])
     return {"ok": rc == 0, "message": "" if rc == 0 else err.strip()[:200]}
+
+
+# Wi-Fi country: decides which channels and power are allowed. Raspberry Pi OS
+# keeps the radio off until it is set, and a public image can't know it, so
+# the viewer picks it on the TV. As with updates, the agent only writes the
+# choice; inglenook-wifi-country.service (root) checks and applies it.
+COUNTRY_REQUEST = os.path.join(STATE, "wifi-country-request")
+CMDLINE = "/boot/firmware/cmdline.txt"          # where raspi-config keeps the country
+COUNTRY_TAB = "/usr/share/zoneinfo/iso3166.tab"
+REGDB = "/lib/firmware/regulatory.db"
+
+
+def wifi_country():
+    m = re.search(r"\bcfg80211\.ieee80211_regdom=([A-Z]{2})\b", read(CMDLINE))
+    return m.group(1) if m else ""
+
+
+def regdb_countries():
+    """Country codes the kernel has Wi-Fi rules for: after an 8-byte header,
+    regulatory.db lists 2 letters + a 2-byte offset per country, ending
+    with zeros. Empty if the file is missing or looks different."""
+    try:
+        with open(REGDB, "rb") as f:
+            data = f.read()
+    except OSError:
+        return set()
+    codes = set()
+    if data[:4] == b"RGDB":
+        for i in range(8, len(data) - 3, 4):
+            if data[i + 2:i + 4] == b"\0\0":
+                break
+            codes.add(data[i:i + 2].decode("latin-1"))
+    return codes
+
+
+def wifi_countries():
+    known = regdb_countries()
+    out = []
+    for line in read(COUNTRY_TAB).splitlines():
+        code, _, name = line.partition("\t")
+        if re.fullmatch(r"[A-Z]{2}", code) and name and (not known or code in known):
+            out.append({"code": code, "name": name})
+    return sorted(out, key=lambda c: c["name"])
+
+
+def wifi_set_country(code):
+    if code not in {c["code"] for c in wifi_countries()}:
+        return {"ok": False, "message": "Choose a country from the list."}
+    tmp = COUNTRY_REQUEST + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(code + "\n")
+    os.replace(tmp, COUNTRY_REQUEST)
+    rc, _, _ = run(["systemctl", "start", "inglenook-wifi-country.service"], timeout=40)
+    if rc != 0 or wifi_country() != code:
+        return {"ok": False, "message": "Couldn't set the Wi-Fi country."}
+    for _ in range(10):         # the radio needs a moment before it can scan
+        if any(t == "wifi" and st != "unavailable" for t, st in nm("TYPE,STATE", "device")):
+            break
+        time.sleep(1)
+    return {"ok": True, "message": "Wi-Fi is on."}
 
 
 # ---- TV remote (CEC), about, power ----------------------------------------
@@ -341,6 +406,7 @@ def handle(method, path, body, query=""):
                 "/api/wifi": wifi_status,
                 "/api/network": wifi_status,
                 "/api/wifi/networks": lambda: wifi_networks(rescan="rescan=1" in query),
+                "/api/wifi/countries": wifi_countries,
                 "/api/cec": cec_status,
                 "/api/about": about,
                 "/api/update": update_state,
@@ -353,6 +419,7 @@ def handle(method, path, body, query=""):
                 "/api/wifi/connect": lambda: wifi_connect(b.get("ssid"), b.get("password") or ""),
                 "/api/wifi/forget": lambda: wifi_forget(str(b.get("ssid", ""))),
                 "/api/wifi/radio": lambda: wifi_radio(bool(b.get("on"))),
+                "/api/wifi/country": lambda: wifi_set_country(str(b.get("country", ""))),
                 "/api/cec/reconnect": cec_reconnect,
                 "/api/power": lambda: power(str(b.get("action", ""))),
                 "/api/update": lambda: update_action(b),

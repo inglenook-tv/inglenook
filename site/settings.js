@@ -180,6 +180,11 @@ async function renderWifi(rescan = false) {
 
   // Wi-Fi
   if (!st.hasWifi) return;
+  if (st.needsCountry) {
+    const block = h("div", { class: "block" });
+    panel.append(block);
+    return chooseCountry(block);
+  }
   const wifiLine = st.wifi ? `Connected to ${st.wifi.ssid} · ${st.wifi.band} · ${st.wifi.ip}` : st.wifiEnabled ? "Not connected" : "Wi-Fi is off";
   const block = h("div", { class: "block" },
     h("div", { class: "block-title" }, "Wi-Fi"),
@@ -190,7 +195,11 @@ async function renderWifi(rescan = false) {
         const r = await api("wifi/radio", { on: !st.wifiEnabled });
         toast(r.ok ? (st.wifiEnabled ? "Wi-Fi off" : "Wi-Fi on") : r.message);
         setTimeout(() => open("wifi", true), 1500);
-      } }, st.wifiEnabled ? "Turn Wi-Fi off" : "Turn Wi-Fi on")));
+      } }, st.wifiEnabled ? "Turn Wi-Fi off" : "Turn Wi-Fi on"),
+      st.wifiCountry && !SETUP ? h("div", { class: "btn", nav: true, onclick: async () => {
+        await chooseCountry(block, true);
+        focus(navItems(block)[0]);
+      } }, `Country: ${st.wifiCountry}`) : null));
   panel.append(block);
   if (!st.wifiEnabled) return;
   const list = h("div", { class: "list" }, h("div", { class: "sub" }, rescan ? "Scanning for networks…" : "Looking for networks…"));
@@ -199,6 +208,51 @@ async function renderWifi(rescan = false) {
   try { nets = await api("wifi/networks" + (rescan ? "?rescan=1" : "")); } catch (e) { nets = []; }
   if (section !== mine) return;
   list.replaceChildren(...(nets.length ? nets.map(n => netRow(n)) : [h("div", { class: "sub" }, "No networks found.")]));
+}
+
+// Wi-Fi country (first start, or "Country: XX"): first letter, then country.
+// The radio stays off until it's known: it decides the allowed channels.
+async function chooseCountry(block, cancel = false) {
+  const mine = section;
+  let all;
+  try { all = await api("wifi/countries"); } catch (e) { all = []; }
+  if (section !== mine) return;
+  const byLetter = {};
+  for (const c of all) {
+    const l = c.name.normalize("NFD")[0].toUpperCase();     // Åland Islands -> A
+    (byLetter[l] = byLetter[l] || []).push(c);
+  }
+  const title = h("div", { class: "block-title" }, "Wi-Fi: which country are you in?");
+  const letters = () => {
+    block.replaceChildren(title,
+      h("div", { class: "sub" }, "Wi-Fi rules differ per country. Choose the first letter of yours."),
+      h("div", { class: "row letters" }, Object.keys(byLetter).sort().map(l =>
+        h("div", { class: "btn", nav: true, onclick: () => countries(l) }, l))),
+      cancel ? h("div", { class: "row" }, h("div", { class: "btn", nav: true, onclick: () => open("wifi", true) }, "Cancel")) : "");
+  };
+  const countries = l => {
+    block.replaceChildren(title,
+      h("div", { class: "row" }, h("div", { class: "btn", nav: true, onclick: () => {
+        letters();
+        focus(navItems(block).find(el => el.textContent === l));
+      } }, "‹ Another letter")),
+      h("div", { class: "cols countries" }, byLetter[l].map(c =>
+        h("div", { class: "opt", nav: true, onclick: () => setCountry(c) }, h("span", { class: "name" }, c.name)))));
+    focus(block.querySelector(".opt"));
+  };
+  if (!all.length) block.replaceChildren(title, h("div", { class: "sub" }, "Can't read the list of countries. Use a network cable for now."));
+  else letters();
+}
+
+async function setCountry(c) {
+  toast(`Turning Wi-Fi on for ${c.name}…`, 60000);
+  let r;
+  try { r = await api("wifi/country", { country: c.code }); } catch (e) { r = { ok: false, message: "Couldn't set the Wi-Fi country." }; }
+  toast(r.message);
+  if (!r.ok) return;
+  section = "wifi";
+  await renderWifi(true);          // fresh scan: the radio was off until now
+  focus(navItems(panel)[0]);
 }
 
 function netRow(n) {

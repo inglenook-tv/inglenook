@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+"""inglenook-wifi-country: set the Wi-Fi country the viewer chose, as root.
+
+Run by inglenook-wifi-country.service. The agent (user tv) writes a two-letter
+code to the request file; this checks it and hands it to raspi-config, which
+stores it in the kernel command line, applies it and turns the radio on.
+"""
+import os
+import re
+import subprocess
+import sys
+
+REQUEST = "/var/lib/inglenook/settings/wifi-country-request"
+COUNTRY_TAB = "/usr/share/zoneinfo/iso3166.tab"
+
+
+def main():
+    try:
+        # NOFOLLOW: tv owns the folder, so never read through a link from there.
+        fd = os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd) as f:
+            code = f.read(16).strip()
+        os.unlink(REQUEST)
+    except (OSError, ValueError) as e:
+        sys.exit(f"inglenook-wifi-country: no valid request: {e}")
+    with open(COUNTRY_TAB) as f:
+        known = {line.split("\t")[0] for line in f if not line.startswith("#")}
+    if not re.fullmatch(r"[A-Z]{2}", code) or code not in known:
+        sys.exit("inglenook-wifi-country: unknown country code")
+    rc = subprocess.run(["raspi-config", "nonint", "do_wifi_country", code], timeout=30).returncode
+    print(f"inglenook-wifi-country: {code}, raspi-config exit code {rc}")
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())
