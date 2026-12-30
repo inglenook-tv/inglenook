@@ -3,6 +3,8 @@
 # The flash script fills in the hostname and SSH key placeholders (key on
 # test/support boxes only; production boxes get no key and SSH stays off).
 hostname: @HOSTNAME@
+# The inglenook image keeps its name unless told otherwise.
+preserve_hostname: false
 # Boxes stay in UTC (there is no time zone setting).
 timezone: Etc/UTC
 manage_etc_hosts: true

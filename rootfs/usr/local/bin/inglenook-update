@@ -32,6 +32,12 @@ Commands:
   inglenook-update install-local DIR|TARBALL
                                  install an unsigned local build (developers:
                                  tools/deploy-box.sh)
+  inglenook-update install-local --image DIR|TARBALL
+                                 the same inside an SD-card image being built
+                                 (image/build.sh, in a chroot): enables the
+                                 services without starting anything, skips the
+                                 health check, turns automatic security
+                                 updates on
   inglenook-update status             print the state file
 """
 import fcntl
@@ -64,6 +70,8 @@ KEEP = 3                    # installed versions kept for rollback
 HEALTH_TIMEOUT = 180        # seconds for the home screen to report "loaded"
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z.+_-]{0,40}$")
 FPR_RE = re.compile(r"^[0-9A-F]{4}( [0-9A-F]{4}){7}$")
+UNITS = ("inglenook-cec.service", "inglenook-agent.service", "inglenook-kiosk.service",
+         "inglenook-update-check.timer")
 MAX_JSON = 64 * 1024
 MAX_BUNDLE = 300 * 1024 * 1024
 
@@ -386,8 +394,10 @@ def wait_ready(since):
     return False
 
 
-def activate(version, health=True):
-    """Make version the running one (also used for rollback)."""
+def activate(version, health=True, offline=False):
+    """Make version the running one (also used for rollback). offline: only
+    set it up on disk, for an image that isn't running (no service is
+    started or restarted, nothing to wait for)."""
     if not os.path.isdir(os.path.join(VERSIONS, version)):
         raise ValueError(f"inglenook {version} isn't installed on this box.")
     previous = current_version()
@@ -415,9 +425,10 @@ def activate(version, health=True):
         p = os.path.join(OPT, old)
         if os.path.lexists(p) and not os.path.islink(p):
             shutil.rmtree(p, ignore_errors=True) if os.path.isdir(p) else os.unlink(p)
+    if offline:
+        return activate_offline(version, rebuild)
     run(["systemctl", "daemon-reload"])
-    run(["systemctl", "enable", "inglenook-cec.service", "inglenook-agent.service", "inglenook-kiosk.service",
-         "inglenook-update-check.timer"])
+    run(["systemctl", "enable", *UNITS])
     run(["systemctl", "start", "inglenook-update-check.timer"])
     if any(c.startswith("etc/systemd/journald.conf.d/") for c in changed):
         os.makedirs("/var/log/journal", exist_ok=True)
@@ -464,6 +475,21 @@ def activate(version, health=True):
     inglenook["available"] = bool(inglenook.get("latest")) and version_key(inglenook["latest"]["version"]) > version_key(version)
     save_state(st)
     log(f"inglenook {version} is running.")
+
+
+def activate_offline(version, rebuild):
+    """The rest of activate() in an image. Unlike on a running box there's no
+    previous version to fall back on, so every failure stops the build."""
+    rc, out, err = run(["systemctl", "enable", *UNITS])
+    if rc != 0:
+        raise RuntimeError("Couldn't enable the services: " + (err or out)[-200:])
+    if rebuild:
+        log("Preparing the browser (about 2 minutes)…")
+        rc, out, err = run(["/usr/local/bin/inglenook-build-profile"], timeout=400)
+        if rc != 0:
+            raise RuntimeError("Preparing the browser failed: " + (err or out)[-200:])
+    os.makedirs("/var/log/journal", exist_ok=True)      # keep the system log across restarts
+    log(f"inglenook {version} is set up in the image.")
 
 
 def prune():
@@ -745,7 +771,7 @@ def cmd_run_request():
     return with_job(action, actions[action])
 
 
-def cmd_install_local(path):
+def cmd_install_local(path, image=False):
     def go():
         if os.path.isdir(path):
             with open(os.path.join(path, "VERSION")) as f:
@@ -755,8 +781,18 @@ def cmd_install_local(path):
             install_bundle_dir(path, version)
         else:
             version = unpack(path)
-        activate(version, health=True)
-    return with_job("install-local", go)
+        activate(version, health=not image, offline=image)
+        if image:
+            set_auto_security(True)
+    rc = with_job("install-local", go)
+    if image and rc == 0:
+        st = load_state()
+        # A new box starts without a finished task or the build's apt history
+        # in Settings > Updates; its first check fills in the system part.
+        st.pop("job", None)
+        st.pop("system", None)
+        save_state(st)
+    return rc
 
 
 def main():
@@ -772,6 +808,8 @@ def main():
         return cmd_run_request()
     if args[0] == "install-local" and len(args) == 2:
         return cmd_install_local(os.path.abspath(args[1]))
+    if args[:2] == ["install-local", "--image"] and len(args) == 3:
+        return cmd_install_local(os.path.abspath(args[2]), image=True)
     if args[0] == "status":
         print(json.dumps(refresh_static(load_state()), indent=2))
         return 0
